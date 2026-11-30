@@ -1,7 +1,7 @@
-import Storage from 'expo-sqlite/kv-store';
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 
 import { readGist, type Snapshot } from './gist';
+import Storage from './storage';
 
 const urlKey = 'gistURL';
 
@@ -21,7 +21,9 @@ const SnapshotContext = createContext<State | null>(null);
 async function load(url: string): Promise<Snapshot> {
   try {
     return await readGist(url, (target) => fetch(target, {
-      headers: target.startsWith('https://api.github.com/') ? { 'User-Agent': 'Fount-Android' } : {},
+      headers: process.env.EXPO_OS !== 'web' && target.startsWith('https://api.github.com/')
+        ? { 'User-Agent': 'Fount-Android' }
+        : undefined,
     }));
   } catch (error) {
     if (error instanceof SyntaxError) throw new Error('同期ファイルが有効なJSONではありません。');

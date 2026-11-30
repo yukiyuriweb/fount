@@ -15,6 +15,14 @@ npx expo start
 
 Scan the QR code with Expo Go while both are on the same network. Edits reload on the device without a build.
 
+### Preview in a browser
+
+```sh
+npm start -- --web --localhost
+```
+
+Open `http://localhost:8081`. The Settings tab is also available at `/settings`. A Gist URL saved here stays in this browser. Android build numbers and active OTA updates are available in the installed APK.
+
 ## Build an APK
 
 ```sh
@@ -29,4 +37,4 @@ It first draws the launcher icons into `assets/` with `../scripts/make-icon.swif
 npm run update -- --message "What changed"
 ```
 
-Builds made since EAS Update was added check the `preview` channel when they start and apply the update on the next launch. The runtime version is the project's fingerprint, so an update only reaches builds with the same native code; after adding a module with native code, build again instead.
+Builds made since EAS Update was added check the `preview` channel when they start. Fount also checks when returning to the foreground and prompts once a new update is ready to apply. Choose to restart immediately or let the update apply on the next cold start. The runtime version is the project's fingerprint, so an update only reaches builds with the same native code; after adding a module with native code, build again instead.
