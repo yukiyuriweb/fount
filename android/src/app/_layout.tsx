@@ -2,6 +2,7 @@ import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useColorScheme } from 'react-native';
 
+import { UpdatePrompt } from '@/components/UpdatePrompt';
 import { SnapshotProvider } from '@/lib/snapshot';
 
 export default function RootLayout() {
@@ -13,6 +14,7 @@ export default function RootLayout() {
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         </Stack>
         <StatusBar style="auto" />
+        {process.env.EXPO_OS !== 'web' && <UpdatePrompt />}
       </SnapshotProvider>
     </ThemeProvider>
   );
