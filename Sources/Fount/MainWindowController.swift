@@ -90,8 +90,8 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         Task { [weak self] in
             guard let self else { return }
             await ContentBlocker.shared.apply(to: self.webView.configuration.userContentController)
-            if ContentBlocker.shared.isEnabled, self.webView.url?.scheme?.hasPrefix("http") == true {
-                self.webView.reload()
+            if ContentBlocker.shared.isEnabled {
+                self.reloadWebViewPreservingDepth()
             }
         }
         webView.navigationDelegate = self
@@ -580,10 +580,15 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         Task { [weak self] in
             guard let self else { return }
             await ContentBlocker.shared.apply(to: self.webView.configuration.userContentController)
-            if self.webView.url?.scheme?.hasPrefix("http") == true {
-                self.webView.reload()
-            }
+            self.reloadWebViewPreservingDepth()
         }
+    }
+
+    private func reloadWebViewPreservingDepth() {
+        guard webView.url?.scheme?.hasPrefix("http") == true else { return }
+        let keepDepth = measuringDepth || depthNavigation != nil
+        let navigation = webView.reload()
+        if keepDepth { depthNavigation = navigation }
     }
 
     @objc func toggleRead(_ sender: Any?) {
@@ -787,6 +792,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         // Another page replacing the article, say through a link in it, isn't the article; its depth would mislead.
         measuringDepth = navigation === depthNavigation
+        if !measuringDepth { depthNavigation = nil }
         window?.toolbar?.validateVisibleItems()
     }
 

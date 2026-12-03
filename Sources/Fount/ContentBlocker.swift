@@ -177,9 +177,8 @@ final class ContentBlocker {
         "admatrix.jp",
         "fout.jp",
         "ladsp.com",
-        "shinobi.jp",
+        "adm.shinobi.jp",
         // Japanese Affiliate Networks (banners & tracking pixels)
-        "px.a8.net",
         "a8.net",
         "ck.jp.ap.valuecommerce.com",
         "ad.jp.ap.valuecommerce.com",
@@ -302,8 +301,11 @@ final class ContentBlocker {
         "img[src*=\"i.moshimo.com\"]",
     ]
 
-    nonisolated static func isAdURL(_ urlString: String) -> Bool {
+    nonisolated static func isAdURL(_ urlString: String, pageURL: URL? = nil) -> Bool {
         guard let url = URL(string: urlString), let host = url.host?.lowercased() else { return false }
+        if let pageHost = pageURL?.host?.lowercased(), host == pageHost {
+            return false
+        }
         for domain in adDomains {
             if host == domain || host.hasSuffix("." + domain) {
                 return true
@@ -347,8 +349,9 @@ final class ContentBlocker {
             ])
         }
 
-        // Hide ad containers via WebKit's native CSS rule list; Defuddle then skips them automatically
-        // as hidden elements. Split into chunks to keep selector lists modest.
+        // Hide ad containers in the WebView via WebKit's native CSS rule list.
+        // Clipped notes strip these same selectors in `ObsidianClipper.extractScript`.
+        // Split into chunks to keep selector lists modest.
         let chunkSize = 25
         for start in stride(from: 0, to: hideSelectors.count, by: chunkSize) {
             let chunk = hideSelectors[start..<min(start + chunkSize, hideSelectors.count)]

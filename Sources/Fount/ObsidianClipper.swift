@@ -228,10 +228,15 @@ enum MarkdownImageRewriter {
             }
             atLineStart = false
 
-            // Skip backslash escapes.
+            // Skip backslash escapes; a trailing `\` before `\n` is a Markdown hard break, so the next char starts a new line.
             if ch == "\\" {
                 let next = markdown.index(after: i)
-                i = next < end ? markdown.index(after: next) : end
+                if next < end {
+                    atLineStart = markdown[next] == "\n"
+                    i = markdown.index(after: next)
+                } else {
+                    i = end
+                }
                 continue
             }
 
@@ -395,17 +400,18 @@ enum MarkdownImageRewriter {
         guard j < end, s[j] == ")" else { return nil }
         let rangeEnd = s.index(after: j)
         guard !url.isEmpty else { return nil }
-        return Match(range: start..<rangeEnd, url: decodeBasicEntities(url), alt: alt)
+        let cleanedURL = decodeBasicEntities(unescapeMarkdownDestination(url))
+        return Match(range: start..<rangeEnd, url: cleanedURL, alt: alt)
     }
 
     private static func parseHTMLImage(in s: String, from start: String.Index) -> Match? {
         let end = s.endIndex
         let remaining = s[start..<end]
-        guard remaining.count >= 5 else { return nil }
-        let prefix = remaining.prefix(4).lowercased()
-        guard prefix == "<img" else { return nil }
-        let afterName = s.index(start, offsetBy: 4)
-        guard afterName < end, s[afterName].isWhitespace || s[afterName] == "/" || s[afterName] == ">" else {
+        guard remaining.prefix(4).lowercased() == "<img",
+              let afterName = s.index(start, offsetBy: 4, limitedBy: end),
+              afterName < end,
+              s[afterName].isWhitespace || s[afterName] == "/" || s[afterName] == ">"
+        else {
             return nil
         }
 
@@ -432,7 +438,7 @@ enum MarkdownImageRewriter {
     }
 
     private static func extractHTMLAttribute(_ name: String, from tag: String) -> String? {
-        let pattern = "(?i)\\b\(NSRegularExpression.escapedPattern(for: name))\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))"
+        let pattern = "(?i)(?:^|[\\s/])\(NSRegularExpression.escapedPattern(for: name))\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+?)(?=\\s|/?>))"
         guard let regex = try? NSRegularExpression(pattern: pattern),
               let match = regex.firstMatch(in: tag, range: NSRange(tag.startIndex..., in: tag))
         else { return nil }
@@ -442,6 +448,30 @@ enum MarkdownImageRewriter {
             }
         }
         return nil
+    }
+
+    private static func unescapeMarkdownDestination(_ value: String) -> String {
+        let punctuation = CharacterSet(charactersIn: "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
+        var result = ""
+        result.reserveCapacity(value.count)
+        var i = value.startIndex
+        let end = value.endIndex
+        while i < end {
+            if value[i] == "\\" {
+                let next = value.index(after: i)
+                if next < end,
+                   value[next].unicodeScalars.count == 1,
+                   let scalar = value[next].unicodeScalars.first,
+                   punctuation.contains(scalar) {
+                    result.append(value[next])
+                    i = value.index(after: next)
+                    continue
+                }
+            }
+            result.append(value[i])
+            i = value.index(after: i)
+        }
+        return result
     }
 
     private static func decodeBasicEntities(_ value: String) -> String {
@@ -469,6 +499,7 @@ final class ObsidianClipper {
         case extractionFailed(String)
         case invalidVault
         case obsidianNotOpened(notePath: String)
+        case obsidianNotOpenedFromClipboard
 
         var errorDescription: String? {
             switch self {
@@ -482,6 +513,8 @@ final class ObsidianClipper {
                 return String(localized: "The configured Obsidian vault folder couldn’t be found.")
             case .obsidianNotOpened(let notePath):
                 return String(localized: "The note was saved to \(notePath), but Obsidian couldn’t be opened.")
+            case .obsidianNotOpenedFromClipboard:
+                return String(localized: "The article was copied to the clipboard, but Obsidian couldn’t be opened.")
             }
         }
     }
@@ -636,7 +669,7 @@ final class ObsidianClipper {
                 } else {
                     // Fallback when the user clears the vault path: use obsidian://new with clipboard.
                     let body = ContentBlocker.shared.isEnabled
-                        ? Self.stripAdImages(from: extracted.content)
+                        ? Self.stripAdImages(from: extracted.content, pageURL: pageURL)
                         : extracted.content
                     let note = Self.buildNote(
                         extracted: extracted,
@@ -650,7 +683,7 @@ final class ObsidianClipper {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(note.markdown, forType: .string)
                     guard Self.openNewInObsidian(filePath: filePath) else {
-                        throw ClipError.obsidianNotOpened(notePath: filePath)
+                        throw ClipError.obsidianNotOpenedFromClipboard
                     }
                 }
             } catch {
@@ -661,17 +694,22 @@ final class ObsidianClipper {
 
     nonisolated static let extractScript = """
         const marked = [];
+        // Tag ad elements temporarily with `data-ad-wrapper`, which Defuddle's EXACT_SELECTORS
+        // strips unconditionally from its internal clone while keeping `document` live so
+        // `findSmallImages`, mobile styles, and `flattenShadowRoots` all work normally.
         const markRemove = (el) => {
-          if (!el || el.hasAttribute("data-fount-ad-remove")) return;
+          if (!el || el.hasAttribute("data-ad-wrapper")) return;
           if (el.matches("html, body, article, main")) return;
-          el.setAttribute("data-fount-ad-remove", "1");
+          el.setAttribute("data-ad-wrapper", "");
           marked.push(el);
         };
+        const pageHost = location.hostname.toLowerCase();
         const isAdHost = (rawUrl) => {
           if (!rawUrl) return false;
           try {
             const u = new URL(rawUrl, location.href);
             const host = u.hostname.toLowerCase();
+            if (host === pageHost) return false;
             for (const d of adDomains) {
               if (host === d || host.endsWith("." + d)) return true;
             }
@@ -680,26 +718,32 @@ final class ObsidianClipper {
           } catch {}
           return false;
         };
-        let targetDoc = document;
-        if (filterAds) {
-          try {
+        const lazyAttrs = ["data-src", "data-original", "data-lazy-src", "data-srcset", "data-lazy-srcset", "data-actualsrc", "srcset"];
+        const hasLazySource = (img) =>
+          lazyAttrs.some((attr) => Boolean((img.getAttribute(attr) || "").trim()))
+          || Boolean(img.closest("picture")?.querySelector("source[srcset]"));
+        try {
+          if (filterAds) {
             // 1. Mark all elements matched by the content blocker's ad selectors.
             for (const sel of hideSelectors) {
               try {
                 for (const el of document.querySelectorAll(sel)) markRemove(el);
               } catch {}
             }
-            // 2. Mark ad iframes and tracking pixels / ad-hosted images.
+            // 2. Mark ad iframes and tracking pixels / ad-hosted images (without removing lazy-load placeholders).
             for (const iframe of document.querySelectorAll("iframe")) {
               if (isAdHost(iframe.src) || /google_ads|doubleclick|adframe/i.test(iframe.id + " " + iframe.name)) {
                 markRemove(iframe);
               }
             }
             for (const img of document.querySelectorAll("img")) {
+              const lazy = hasLazySource(img);
               const w = img.naturalWidth || Number(img.getAttribute("width")) || 0;
               const h = img.naturalHeight || Number(img.getAttribute("height")) || 0;
-              const isPixel = (w > 0 && w <= 3 && h > 0 && h <= 3);
-              if (isPixel || isAdHost(img.currentSrc || img.getAttribute("src") || img.getAttribute("data-src"))) {
+              const isPixel = !lazy && (w > 0 && w <= 3 && h > 0 && h <= 3);
+              const realSrc = img.getAttribute("data-src") || img.getAttribute("data-original")
+                || img.getAttribute("data-lazy-src") || img.currentSrc || img.getAttribute("src");
+              if (isPixel || isAdHost(realSrc)) {
                 markRemove(img);
               }
             }
@@ -711,43 +755,39 @@ final class ObsidianClipper {
                 markRemove(a);
               }
             }
-            // 4. Mark small self-contained containers explicitly labeled as ads/PR.
-            const adLabelRe = /^(?:広告|AD|PR|スポンサー|スポンサーリンク|Sponsored|Advertisement|Promoted)$/i;
+            // 4. Mark small self-contained containers explicitly labeled as ads/sponsored.
+            // Avoid ambiguous two-letter abbreviations (like PR / AD) that appear in tech articles.
+            const adLabelRe = /^(?:広告|スポンサー|スポンサーリンク|Sponsored|Advertisement|Promoted)$/i;
             for (const el of document.querySelectorAll("span, div, p, small, strong, label")) {
               if (el.children.length > 0) continue;
               const label = (el.textContent || "").trim();
               if (!adLabelRe.test(label)) continue;
-              const box = el.closest("aside, section, div, figure");
+              const box = el.parentElement?.closest("aside, section, div, figure");
               if (box && !box.matches("article, main, body, html") && !box.querySelector("article, main")) {
                 const boxTextLen = (box.textContent || "").trim().length;
                 if (boxTextLen < 250) markRemove(box);
               }
             }
-            // Clone the document and strip marked nodes from the clone only, leaving the live page untouched.
-            targetDoc = document.cloneNode(true);
-            for (const el of targetDoc.querySelectorAll("[data-fount-ad-remove]")) {
-              el.remove();
-            }
-          } finally {
-            for (const el of marked) el.removeAttribute("data-fount-ad-remove");
           }
+          const defuddle = new Defuddle(document, {
+            url: location.href,
+            markdown: true,
+            useAsync: true
+          });
+          const result = await defuddle.parseAsync();
+          return JSON.stringify({
+            title: result.title || document.title || "",
+            author: result.author || "",
+            published: result.published || "",
+            description: result.description || "",
+            site: result.site || "",
+            image: result.image || "",
+            url: location.href,
+            content: result.content || ""
+          });
+        } finally {
+          for (const el of marked) el.removeAttribute("data-ad-wrapper");
         }
-        const defuddle = new Defuddle(targetDoc, {
-          url: location.href,
-          markdown: true,
-          useAsync: true
-        });
-        const result = await defuddle.parseAsync();
-        return JSON.stringify({
-          title: result.title || document.title || "",
-          author: result.author || "",
-          published: result.published || "",
-          description: result.description || "",
-          site: result.site || "",
-          image: result.image || "",
-          url: location.href,
-          content: result.content || ""
-        });
         """
 
     private func extractPage(from webView: WKWebView) async throws -> ExtractedPage {
@@ -810,7 +850,7 @@ final class ObsidianClipper {
 
         var body = extracted.content
         if filterAds {
-            body = stripAdImages(from: body)
+            body = stripAdImages(from: body, pageURL: pageURL)
         }
         if downloadImages {
             let vaultConfig = ObsidianVaultConfig.load(from: vaultURL)
@@ -841,10 +881,10 @@ final class ObsidianClipper {
         return noteURL
     }
 
-    nonisolated static func stripAdImages(from markdown: String) -> String {
+    nonisolated static func stripAdImages(from markdown: String, pageURL: URL? = nil) -> String {
         let matches = MarkdownImageRewriter.findImages(in: markdown)
         let removals = matches
-            .filter { ContentBlocker.isAdURL($0.url) }
+            .filter { ContentBlocker.isAdURL($0.url, pageURL: pageURL) }
             .map { ($0.range, "") }
         return MarkdownImageRewriter.rewrite(markdown, replacements: removals)
     }
@@ -869,6 +909,11 @@ final class ObsidianClipper {
             uniqueURLs.append(match.url)
         }
 
+        // Use an ephemeral URLSession populated with the WebView's cookies so Foundation handles
+        // RFC 6265 scoping (host-only, path boundaries, Secure, expiry, and cross-domain redirects).
+        let session = makeImageSession(cookies: cookies)
+        defer { session.finishTasksAndInvalidate() }
+
         // Download up to 5 images concurrently without blocking the main thread.
         enum FetchOutcome: Sendable {
             case image(Data, String)
@@ -881,7 +926,7 @@ final class ObsidianClipper {
             for _ in 0..<min(maxConcurrent, uniqueURLs.count) {
                 if let urlString = iterator.next() {
                     group.addTask {
-                        guard let (data, ext) = await fetchImage(urlString: urlString, referer: referer, cookies: cookies, userAgent: userAgent) else {
+                        guard let (data, ext) = await fetchImage(urlString: urlString, referer: referer, session: session, userAgent: userAgent) else {
                             return (urlString, nil)
                         }
                         if filterAds && isTrackingPixel(data: data) {
@@ -895,7 +940,7 @@ final class ObsidianClipper {
                 if let result { outcomes[urlString] = result }
                 if let nextURL = iterator.next() {
                     group.addTask {
-                        guard let (data, ext) = await fetchImage(urlString: nextURL, referer: referer, cookies: cookies, userAgent: userAgent) else {
+                        guard let (data, ext) = await fetchImage(urlString: nextURL, referer: referer, session: session, userAgent: userAgent) else {
                             return (nextURL, nil)
                         }
                         if filterAds && isTrackingPixel(data: data) {
@@ -956,10 +1001,22 @@ final class ObsidianClipper {
         return width <= 3 && height <= 3
     }
 
+    nonisolated static func makeImageSession(cookies: [HTTPCookie]) -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = true
+        config.httpCookieAcceptPolicy = .always
+        if let storage = config.httpCookieStorage {
+            for cookie in cookies {
+                storage.setCookie(cookie)
+            }
+        }
+        return URLSession(configuration: config)
+    }
+
     private nonisolated static func fetchImage(
         urlString: String,
         referer: URL,
-        cookies: [HTTPCookie],
+        session: URLSession,
         userAgent: String?
     ) async -> (Data, String)? {
         guard let url = URL(string: urlString) else { return nil }
@@ -969,15 +1026,9 @@ final class ObsidianClipper {
         if let userAgent, !userAgent.isEmpty {
             request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         }
-        let matchingCookies = cookies.filter { cookieMatches($0, url: url) }
-        if !matchingCookies.isEmpty {
-            for (field, value) in HTTPCookie.requestHeaderFields(with: matchingCookies) {
-                request.setValue(value, forHTTPHeaderField: field)
-            }
-        }
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
             guard !data.isEmpty, data.count <= 25 * 1024 * 1024 else { return nil }
 
@@ -990,19 +1041,6 @@ final class ObsidianClipper {
         } catch {
             return nil
         }
-    }
-
-    private nonisolated static func cookieMatches(_ cookie: HTTPCookie, url: URL) -> Bool {
-        guard let host = url.host?.lowercased() else { return false }
-        if let expires = cookie.expiresDate, expires < Date() { return false }
-        if cookie.isSecure && url.scheme?.lowercased() != "https" { return false }
-        let domain = cookie.domain.lowercased()
-        let hostMatches = domain.hasPrefix(".")
-            ? (host == String(domain.dropFirst()) || host.hasSuffix(domain))
-            : (host == domain || host.hasSuffix("." + domain))
-        guard hostMatches else { return false }
-        let path = url.path.isEmpty ? "/" : url.path
-        return path.hasPrefix(cookie.path)
     }
 
     private nonisolated static func detectImageExtension(data: Data, mimeType: String, url: URL) -> String? {
@@ -1172,17 +1210,17 @@ final class ObsidianClipper {
             .filter { !$0.isEmpty }
     }
 
-    private nonisolated static func normalizeDate(_ raw: String) -> String? {
+    nonisolated static func normalizeDate(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        if let match = trimmed.range(of: #"^\d{4}-\d{2}-\d{2}"#, options: .regularExpression) {
-            return String(trimmed[match])
-        }
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         if let date = iso.date(from: trimmed) { return formatLocalDate(date) }
         iso.formatOptions = [.withInternetDateTime]
         if let date = iso.date(from: trimmed) { return formatLocalDate(date) }
+        if let match = trimmed.range(of: #"^\d{4}-\d{2}-\d{2}"#, options: .regularExpression) {
+            return String(trimmed[match])
+        }
         return nil
     }
 

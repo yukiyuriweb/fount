@@ -141,3 +141,4 @@
 "Couldn’t extract the article (%@)." = "記事を抽出できませんでした（%@）。";
 "The configured Obsidian vault folder couldn’t be found." = "設定されている Obsidian Vault フォルダが見つかりませんでした。";
 "The note was saved to %@, but Obsidian couldn’t be opened." = "ノートは %@ に保存しましたが、Obsidian を開けませんでした。";
+"The article was copied to the clipboard, but Obsidian couldn’t be opened." = "記事をクリップボードにコピーしましたが、Obsidian を開けませんでした。";
