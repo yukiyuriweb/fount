@@ -30,6 +30,7 @@
 "Zoom Out" = "縮小";
 "Actual Size" = "実際のサイズ";
 "Toggle Sidebar" = "サイドバーを表示/非表示";
+"Block Ads" = "広告をブロック";
 "Article" = "記事";
 "Open in Browser" = "ブラウザで開く";
 "Copy Link" = "リンクをコピー";
@@ -118,3 +119,25 @@
 "The GitHub connection has expired. Reconnect to GitHub and try again." = "GitHub への接続の有効期限が切れました。接続を解除して、もう一度接続してください。";
 "GitHub returned HTTP %lld." = "GitHub が HTTP %lld を返しました。";
 "Couldn’t access the GitHub credentials in Keychain (%d)." = "キーチェーンの GitHub 認証情報にアクセスできませんでした（%d）。";
+
+/* Obsidian clipper */
+"Clip to Obsidian" = "Obsidian にクリップ";
+"Clipping to Obsidian…" = "Obsidian にクリップ中…";
+"Obsidian Settings…" = "Obsidian 設定…";
+"Obsidian Settings" = "Obsidian 設定";
+"Choose your Obsidian vault folder to save clipped notes and download their images automatically." = "クリップしたノートを保存し、画像を自動でダウンロードするための Obsidian Vault フォルダを選択してください。";
+"Fount saves clipped notes into your Obsidian vault and opens them in Obsidian." = "クリップしたノートを Obsidian の Vault に保存し、Obsidian で開きます。";
+"Vault:" = "Vault:";
+"Not selected" = "未選択";
+"Choose…" = "選択…";
+"Select Vault" = "Vault を選択";
+"Folder:" = "フォルダ:";
+"Download images into the vault" = "画像を Vault にダウンロードする";
+"Save" = "保存";
+"Save and Clip" = "保存してクリップ";
+"Couldn’t clip to Obsidian" = "Obsidian にクリップできませんでした";
+"There is no web page open to clip." = "クリップできる Web ページが開かれていません。";
+"Defuddle script was not found in the app bundle." = "アプリ内に Defuddle スクリプトが見つかりませんでした。";
+"Couldn’t extract the article (%@)." = "記事を抽出できませんでした（%@）。";
+"The configured Obsidian vault folder couldn’t be found." = "設定されている Obsidian Vault フォルダが見つかりませんでした。";
+"The note was saved to %@, but Obsidian couldn’t be opened." = "ノートは %@ に保存しましたが、Obsidian を開けませんでした。";

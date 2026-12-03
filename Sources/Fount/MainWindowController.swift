@@ -8,6 +8,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
 
     private let store: Store
+    private let clipper = ObsidianClipper()
     private let feedTable = NSTableView()
     private let articleTable = ArticleTableView()
     private let webView: WKWebView
@@ -86,6 +87,13 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         articleTable.onKey = { [unowned self] in self.handleKey($0) }
 
         webView.configuration.userContentController.add(self, contentWorld: .defaultClient, name: "depth")
+        Task { [weak self] in
+            guard let self else { return }
+            await ContentBlocker.shared.apply(to: self.webView.configuration.userContentController)
+            if ContentBlocker.shared.isEnabled, self.webView.url?.scheme?.hasPrefix("http") == true {
+                self.webView.reload()
+            }
+        }
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
@@ -136,6 +144,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         filter.action = #selector(filterChanged(_:))
 
         store.onChange = { [unowned self] in self.storeChanged() }
+        clipper.onStateChange = { [unowned self] in self.updateWindowStatus() }
         storeChanged()
         feedTable.selectRowIndexes([0], byExtendingSelection: false)
         showPlaceholder()
@@ -204,11 +213,17 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         reloadArticles()
 
         let total = store.totalUnread
-        window?.subtitle = adding ? String(localized: "Adding feed…")
-            : store.isRefreshing ? String(localized: "Updating…")
-            : total > 0 ? String(localized: "\(total) unread") : ""
         NSApp.dockTile.badgeLabel = total > 0 ? "\(total)" : nil
         onUnreadCountChange?(total)
+        updateWindowStatus()
+    }
+
+    private func updateWindowStatus() {
+        let total = store.totalUnread
+        window?.subtitle = clipper.isClipping ? String(localized: "Clipping to Obsidian…")
+            : adding ? String(localized: "Adding feed…")
+            : store.isRefreshing ? String(localized: "Updating…")
+            : total > 0 ? String(localized: "\(total) unread") : ""
         window?.toolbar?.validateVisibleItems()
     }
 
@@ -282,6 +297,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             <body style="font: 14px -apple-system; color: GrayText; display: grid; place-items: center; height: 90vh">
             \(message)</body></html>
             """, baseURL: nil)
+        window?.toolbar?.validateVisibleItems()
     }
 
     // MARK: Tables
@@ -415,6 +431,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             let direction = event.modifierFlags.contains(.shift) ? -1 : 1
             webView.evaluateJavaScript("window.scrollBy(0, \(direction) * window.innerHeight * 0.85)")
         case "o", "\r": openInBrowser(nil)
+        case "c": clipToObsidian(nil)
         case "m": toggleRead(nil)
         default: return false
         }
@@ -544,6 +561,31 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         NSPasteboard.general.setString(link, forType: .string)
     }
 
+    private var canClip: Bool {
+        !clipper.isClipping && webView.url?.scheme?.hasPrefix("http") == true
+    }
+
+    @objc func clipToObsidian(_ sender: Any?) {
+        guard let window, canClip else { return }
+        clipper.clip(webView: webView, fallbackArticle: currentArticle, in: window)
+    }
+
+    @objc func showObsidianSettings(_ sender: Any?) {
+        guard let window else { return }
+        clipper.showSettings(in: window)
+    }
+
+    @objc func toggleBlockAds(_ sender: Any?) {
+        ContentBlocker.shared.isEnabled.toggle()
+        Task { [weak self] in
+            guard let self else { return }
+            await ContentBlocker.shared.apply(to: self.webView.configuration.userContentController)
+            if self.webView.url?.scheme?.hasPrefix("http") == true {
+                self.webView.reload()
+            }
+        }
+    }
+
     @objc func toggleRead(_ sender: Any?) {
         guard let article = currentArticle else { return }
         if !article.read { keptRead.insert(article.key) }
@@ -629,6 +671,8 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         switch item.action {
         case #selector(toggleUnreadOnly(_:)):
             item.state = unreadOnly ? .on : .off
+        case #selector(toggleBlockAds(_:)):
+            item.state = ContentBlocker.shared.isEnabled ? .on : .off
         case #selector(sortFeeds(_:)):
             item.state = FeedSort.allCases[item.tag] == feedSort ? .on : .off
         case #selector(sortArticles(_:)):
@@ -645,6 +689,8 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             item.state = (item.representedObject as? URL)?.path == Browser.chosen?.path ? .on : .off
         case #selector(openInBrowser(_:)), #selector(copyLink(_:)):
             return currentArticle != nil
+        case #selector(clipToObsidian(_:)):
+            return canClip
         case #selector(toggleRead(_:)):
             item.title = currentArticle?.read == false ? String(localized: "Mark as Read") : String(localized: "Mark as Unread")
             return currentArticle != nil
@@ -664,6 +710,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         switch item.action {
         case #selector(refresh(_:)): return !store.isRefreshing
         case #selector(openInBrowser(_:)): return currentArticle != nil
+        case #selector(clipToObsidian(_:)): return canClip
         default: return true
         }
     }
@@ -699,11 +746,12 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     private static let addItem = NSToolbarItem.Identifier("add")
     private static let refreshItem = NSToolbarItem.Identifier("refresh")
     private static let filterItem = NSToolbarItem.Identifier("filter")
+    private static let clipItem = NSToolbarItem.Identifier("clip")
     private static let browserItem = NSToolbarItem.Identifier("browser")
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [.toggleSidebar, .sidebarTrackingSeparator, Self.filterItem, .flexibleSpace,
-         Self.refreshItem, Self.addItem, Self.browserItem]
+         Self.refreshItem, Self.addItem, Self.clipItem, Self.browserItem]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -724,6 +772,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         switch id {
         case Self.addItem: button(String(localized: "Add Feed"), "plus", #selector(addFeed(_:)))
         case Self.refreshItem: button(String(localized: "Refresh"), "arrow.clockwise", #selector(refresh(_:)))
+        case Self.clipItem: button(String(localized: "Clip to Obsidian"), "scissors", #selector(clipToObsidian(_:)))
         case Self.browserItem: button(String(localized: "Open in Browser"), "safari", #selector(openInBrowser(_:)))
         case Self.filterItem:
             item.label = String(localized: "Filter")
@@ -738,6 +787,11 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         // Another page replacing the article, say through a link in it, isn't the article; its depth would mislead.
         measuringDepth = navigation === depthNavigation
+        window?.toolbar?.validateVisibleItems()
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        window?.toolbar?.validateVisibleItems()
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
