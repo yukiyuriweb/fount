@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Read before anything else handles an Apple event.
         let atLogin = Self.launchedAsLoginItem
+        ContentBlocker.shared.prepare()
         let controller = MainWindowController(store: store)
         self.controller = controller
         controller.onUnreadCountChange = { [weak self] in self?.showUnread($0) }
@@ -202,16 +203,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         viewMenu.addItem(withTitle: String(localized: "Default List Text Size"), action: #selector(MainWindowController.defaultListTextSize(_:)), keyEquivalent: "0").keyEquivalentModifierMask = [.command, .option]
         viewMenu.addItem(.separator())
         viewMenu.addItem(withTitle: String(localized: "Toggle Sidebar"), action: #selector(NSSplitViewController.toggleSidebar(_:)), keyEquivalent: "s").keyEquivalentModifierMask = [.command, .control]
+        viewMenu.addItem(withTitle: String(localized: "Block Ads"), action: #selector(MainWindowController.toggleBlockAds(_:)), keyEquivalent: "")
         viewMenu.addItem(.separator())
         viewMenu.addItem(withTitle: String(localized: "Reading Activity…"), action: #selector(showReadingActivity(_:)), keyEquivalent: "").target = self
         main.addItem(withTitle: "", action: nil, keyEquivalent: "").submenu = viewMenu
 
         let articleMenu = NSMenu(title: String(localized: "Article"))
         articleMenu.addItem(withTitle: String(localized: "Open in Browser"), action: #selector(MainWindowController.openInBrowser(_:)), keyEquivalent: "\r")
+        articleMenu.addItem(withTitle: String(localized: "Clip to Obsidian"), action: #selector(MainWindowController.clipToObsidian(_:)), keyEquivalent: "O").keyEquivalentModifierMask = [.command, .shift]
         articleMenu.addItem(withTitle: String(localized: "Copy Link"), action: #selector(MainWindowController.copyLink(_:)), keyEquivalent: "C").keyEquivalentModifierMask = [.command, .shift]
         articleMenu.addItem(withTitle: String(localized: "Mark as Read"), action: #selector(MainWindowController.toggleRead(_:)), keyEquivalent: "U").keyEquivalentModifierMask = [.command, .shift, .option]
         articleMenu.addItem(withTitle: String(localized: "Mark All as Read"), action: #selector(MainWindowController.markAllRead(_:)), keyEquivalent: "k")
         articleMenu.addItem(.separator())
+        articleMenu.addItem(withTitle: String(localized: "Obsidian Settings…"), action: #selector(MainWindowController.showObsidianSettings(_:)), keyEquivalent: "")
         let browserMenu = NSMenu(title: String(localized: "Browser"))
         browserMenu.delegate = BrowserMenuDelegate.shared
         articleMenu.addItem(withTitle: String(localized: "Browser"), action: nil, keyEquivalent: "").submenu = browserMenu
