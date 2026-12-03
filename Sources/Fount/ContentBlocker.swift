@@ -9,7 +9,7 @@ final class ContentBlocker {
 
     private static let enabledKey = "blockAds"
     /// Bump the version suffix whenever the rule list changes so WebKit recompiles it.
-    private static let ruleListIdentifier = "local.fount.adblock.v1"
+    private static let ruleListIdentifier = "local.fount.adblock.v2"
 
     private var compiledList: WKContentRuleList?
     private var compilingTask: Task<WKContentRuleList?, Never>?
@@ -303,6 +303,10 @@ final class ContentBlocker {
 
     nonisolated static func isAdURL(_ urlString: String, pageURL: URL? = nil) -> Bool {
         guard let url = URL(string: urlString), let host = url.host?.lowercased() else { return false }
+        let path = url.path.lowercased()
+        if path.contains("/pagead/") || path.contains("/adsense/") || path.contains("/doubleclick/") {
+            return true
+        }
         if let pageHost = pageURL?.host?.lowercased(), host == pageHost {
             return false
         }
@@ -310,10 +314,6 @@ final class ContentBlocker {
             if host == domain || host.hasSuffix("." + domain) {
                 return true
             }
-        }
-        let path = url.path.lowercased()
-        if path.contains("/pagead/") || path.contains("/adsense/") || path.contains("/doubleclick/") {
-            return true
         }
         return false
     }

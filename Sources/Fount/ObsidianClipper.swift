@@ -708,13 +708,13 @@ final class ObsidianClipper {
           if (!rawUrl) return false;
           try {
             const u = new URL(rawUrl, location.href);
+            const p = u.pathname.toLowerCase();
+            if (p.includes("/pagead/") || p.includes("/adsense/") || p.includes("/doubleclick/")) return true;
             const host = u.hostname.toLowerCase();
             if (host === pageHost) return false;
             for (const d of adDomains) {
               if (host === d || host.endsWith("." + d)) return true;
             }
-            const p = u.pathname.toLowerCase();
-            if (p.includes("/pagead/") || p.includes("/adsense/") || p.includes("/doubleclick/")) return true;
           } catch {}
           return false;
         };
