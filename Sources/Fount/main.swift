@@ -12,7 +12,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var githubSync = GitHubSyncController(store: store)
     private var statusItem: NSStatusItem?
     private var statusMenu: NSMenu?
+    private var statusIconTone: StatusIconTone?
     private let loginItem = NSMenuItem(title: String(localized: "Open at Login"), action: #selector(toggleOpenAtLogin(_:)), keyEquivalent: "")
+
+    private enum StatusIconTone {
+        case empty, normal, warning, critical
+
+        var color: NSColor? {
+            switch self {
+            case .empty, .normal: nil
+            case .warning: .systemYellow
+            case .critical: .systemRed
+            }
+        }
+    }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = makeMenu()
@@ -67,7 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func setUpStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.image = NSImage(systemSymbolName: "dot.radiowaves.up.forward", accessibilityDescription: "Fount")
+        item.button?.image = Self.makeStatusIcon(for: .normal)
         item.button?.imagePosition = .imageLeading
         let menu = NSMenu()
         menu.delegate = self
@@ -102,8 +115,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func showUnread(_ count: Int) {
-        statusItem?.button?.title = count > 0 ? " \(count)" : ""
-        statusItem?.button?.toolTip = count > 0 ? String(localized: "\(count) unread") : "Fount"
+        guard let button = statusItem?.button else { return }
+        let tone: StatusIconTone = count > 200 ? .critical : count > 100 ? .warning : count > 0 ? .normal : .empty
+        let text = count > 0 ? " \(count)" : ""
+        if let color = tone.color, !text.isEmpty {
+            let font = button.font ?? NSFont.menuBarFont(ofSize: 0)
+            button.attributedTitle = NSAttributedString(
+                string: text,
+                attributes: [.foregroundColor: color, .font: font]
+            )
+        } else {
+            button.title = text
+        }
+        button.toolTip = count > 0 ? String(localized: "\(count) unread") : "Fount"
+        if tone != statusIconTone {
+            statusIconTone = tone
+            button.image = Self.makeStatusIcon(for: tone)
+            button.appearsDisabled = tone == .empty
+        }
+    }
+
+    private static func makeStatusIcon(for tone: StatusIconTone) -> NSImage? {
+        guard let base = NSImage(systemSymbolName: "dot.radiowaves.up.forward", accessibilityDescription: "Fount") else {
+            return nil
+        }
+        guard let color = tone.color else {
+            base.isTemplate = true
+            return base
+        }
+        let config = NSImage.SymbolConfiguration(paletteColors: [color])
+        let colored = base.withSymbolConfiguration(config) ?? base
+        colored.isTemplate = false
+        return colored
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
