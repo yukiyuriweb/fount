@@ -96,6 +96,41 @@ enum History {
         return Summary(sites: ranked, period: period)
     }
 
+    /// Whether the reader opened an unread article they came across in the list, or scrolled past it.
+    struct Decision: Sendable {
+        let feed: String
+        let title: String
+        let excerpt: String?
+        let opened: Bool
+    }
+
+    /// One decision per article: opened if it was ever opened, in the list or the browser, even after being
+    /// scrolled past; skipped if it was only scrolled past. Articles only shown by a feed switch don't count.
+    static func decisions(from url: URL = file) throws -> [Decision] {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch CocoaError.fileReadNoSuchFile {
+            return []
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        var decisions: [String: Decision] = [:]
+        for line in data.split(separator: 0x0A) {
+            guard let event = try? decoder.decode(Event.self, from: line) else { continue }
+            let opened: Bool
+            switch event.kind {
+            case .opened, .browser: opened = true
+            case .skipped: opened = false
+            case .depth: continue
+            }
+            let key = event.feed + "\n" + event.id
+            if decisions[key]?.opened == true { continue }
+            decisions[key] = Decision(feed: event.feed, title: event.title, excerpt: event.excerpt, opened: opened)
+        }
+        return Array(decisions.values)
+    }
+
     static func record(_ kind: Kind, _ articles: [Article], depth: Double? = nil, feedTitle: (String) -> String?) {
         guard !articles.isEmpty else { return }
         let now = Date()

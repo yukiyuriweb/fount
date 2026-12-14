@@ -6,6 +6,7 @@ Many readers re-render articles in their own reader view, which breaks code bloc
 
 - Three panes: feeds, articles, and the article's web page
 - The article list shows each title with its feed, its time, a faint two-line excerpt from the feed, and the feed's thumbnail
+- A sparkle before the feed marks unread articles you are likely to open, guessed from the articles you opened and scrolled past before (shown once a few weeks of reading history have built up)
 - RSS 2.0, RSS 1.0 (RDF) and Atom
 - Paste a page URL (e.g. `https://zenn.dev/topics/swift`) and Fount finds its feed
 - Import subscriptions from OPML (e.g. exported from NetNewsWire)
