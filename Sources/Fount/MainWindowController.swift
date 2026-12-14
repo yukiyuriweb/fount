@@ -62,6 +62,8 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     private var interest: InterestModel?
     private var likely: [String: Bool] = [:]
     private var wasRefreshing = false
+    /// The latest load of `interest`; a newer one cancels it, so an older result never lands last.
+    private var interestLoad: Task<Void, Never>?
     /// Tells the menu bar item the unread count, which it shows while the window is closed too.
     var onUnreadCountChange: ((Int) -> Void)?
 
@@ -227,10 +229,14 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     }
 
     private func loadInterest() {
-        Task {
-            interest = await InterestModel.load()
+        interestLoad?.cancel()
+        interestLoad = Task {
+            let model = await InterestModel.load()
+            guard !Task.isCancelled else { return }
+            let marking = interest != nil || model != nil
+            interest = model
             likely = [:]
-            reloadArticles()
+            if marking { reloadArticles() }  // nothing is marked with too little history either way
         }
     }
 
