@@ -57,6 +57,11 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     private var reloading = false
     private var adding = false
     private var refreshTimer: Timer?
+    /// Guesses from the reading history which articles the reader is likely to open; nil until there is
+    /// enough history. Rebuilt after every refresh, with `likely` caching its verdicts by `Article.key`.
+    private var interest: InterestModel?
+    private var likely: [String: Bool] = [:]
+    private var wasRefreshing = false
     /// Tells the menu bar item the unread count, which it shows while the window is closed too.
     var onUnreadCountChange: ((Int) -> Void)?
 
@@ -146,6 +151,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         store.onChange = { [unowned self] in self.storeChanged() }
         clipper.onStateChange = { [unowned self] in self.updateWindowStatus() }
         storeChanged()
+        loadInterest()
         feedTable.selectRowIndexes([0], byExtendingSelection: false)
         showPlaceholder()
 
@@ -191,6 +197,8 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     // MARK: Updating
 
     private func storeChanged() {
+        if wasRefreshing && !store.isRefreshing { loadInterest() }
+        wasRefreshing = store.isRefreshing
         reloading = true
         feeds = store.feeds
         switch feedSort {
@@ -216,6 +224,22 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         NSApp.dockTile.badgeLabel = total > 0 ? "\(total)" : nil
         onUnreadCountChange?(total)
         updateWindowStatus()
+    }
+
+    private func loadInterest() {
+        Task {
+            interest = await InterestModel.load()
+            likely = [:]
+            reloadArticles()
+        }
+    }
+
+    private func isLikely(_ article: Article) -> Bool {
+        guard !article.read, let interest else { return false }
+        if let cached = likely[article.key] { return cached }
+        let verdict = interest.isLikely(article)
+        likely[article.key] = verdict
+        return verdict
     }
 
     private func updateWindowStatus() {
@@ -321,7 +345,8 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         }
         let cell = tableView.makeView(withIdentifier: Self.articleColumn, owner: nil) as? ArticleCell ?? ArticleCell()
         let article = visible[row]
-        cell.show(article, feedTitle: selectedFeed == nil ? store.feed(article.feed)?.title : nil, metrics: rowMetrics)
+        cell.show(article, feedTitle: selectedFeed == nil ? store.feed(article.feed)?.title : nil,
+                  likely: isLikely(article), metrics: rowMetrics)
         return cell
     }
 
@@ -924,6 +949,9 @@ final class ArticleCell: NSTableCellView {
     private let thumbnail = NSView()
     private var image: String?
     private var unread = false
+    /// Marked with a sparkle before the feed and time, for articles the reading history suggests opening.
+    private var likely = false
+    private var metaText = ""
     private var metrics = ArticleRowMetrics(titleSize: ArticleRowMetrics.defaultSize)
     /// The text runs to the cell's edge, or stops at the thumbnail when there is one.
     private var titleToEdge: NSLayoutConstraint!
@@ -997,14 +1025,15 @@ final class ArticleCell: NSTableCellView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func show(_ article: Article, feedTitle: String?, metrics: ArticleRowMetrics) {
+    func show(_ article: Article, feedTitle: String?, likely: Bool, metrics: ArticleRowMetrics) {
         self.metrics = metrics
         unread = !article.read
+        self.likely = likely
         title.stringValue = article.title.isEmpty ? article.link : article.title
         title.font = metrics.titleFont(unread: unread)
         meta.font = metrics.metaFont
         let time = Self.relative.localizedString(for: article.date, relativeTo: Date())
-        meta.stringValue = [feedTitle, time].compactMap { $0 }.joined(separator: "  ·  ")
+        metaText = [feedTitle, time].compactMap { $0 }.joined(separator: "  ·  ")
         excerpt.font = metrics.excerptFont
         excerpt.stringValue = article.excerpt ?? ""
         excerptHeight.constant = 2 * metrics.excerptLine
@@ -1059,10 +1088,31 @@ final class ArticleCell: NSTableCellView {
         return dark ? NSColor(white: 1, alpha: 0.3) : NSColor(white: 0, alpha: 0.3)
     }
 
+    private static let likelyDescription = String(localized: "Likely to interest you")
+
+    private func showMeta(color: NSColor) {
+        guard likely, let symbol = NSImage(systemSymbolName: "sparkle", accessibilityDescription: Self.likelyDescription)?
+            .withSymbolConfiguration(.init(pointSize: metrics.metaFont.pointSize, weight: .semibold)
+                .applying(.init(paletteColors: [color]))) else {
+            meta.stringValue = metaText
+            meta.toolTip = nil
+            return
+        }
+        let attachment = NSTextAttachment()
+        attachment.image = symbol
+        let text = NSMutableAttributedString(attachment: attachment)
+        text.append(NSAttributedString(string: " " + metaText))
+        text.addAttributes([.font: metrics.metaFont, .foregroundColor: meta.textColor ?? .secondaryLabelColor],
+                           range: NSRange(location: 0, length: text.length))
+        meta.attributedStringValue = text
+        meta.toolTip = Self.likelyDescription
+    }
+
     private func updateColors() {
         let selected = backgroundStyle == .emphasized
         let onSelection = NSColor.alternateSelectedControlTextColor
         meta.textColor = selected ? onSelection : .secondaryLabelColor
+        showMeta(color: selected ? onSelection : .systemOrange)
         excerpt.textColor = selected ? onSelection.withAlphaComponent(0.6) : Self.excerptColor
         title.textColor = selected ? onSelection : unread ? .labelColor : .secondaryLabelColor
         dot.isHidden = !unread
