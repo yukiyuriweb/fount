@@ -81,6 +81,7 @@
 
 /* Menu bar */
 "Open Fount" = "Fount を開く";
+"Show Unread Count in Menu Bar" = "メニューバーに未読数を表示";
 "Open at Login" = "ログイン時に開く";
 
 /* Reading activity */

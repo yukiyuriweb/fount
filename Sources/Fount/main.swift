@@ -14,6 +14,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusMenu: NSMenu?
     private var statusIconTone: StatusIconTone?
     private let loginItem = NSMenuItem(title: String(localized: "Open at Login"), action: #selector(toggleOpenAtLogin(_:)), keyEquivalent: "")
+    private let unreadCountItem = NSMenuItem(title: String(localized: "Show Unread Count in Menu Bar"), action: #selector(toggleUnreadCountInMenuBar(_:)), keyEquivalent: "")
+    private var unreadCount = 0
+
+    /// Whether the menu bar item shows the unread count beside its icon. Off by default: the icon alone,
+    /// still colored by the count, keeps a crowded menu bar short.
+    private static let showUnreadInMenuBarKey = "showUnreadInMenuBar"
+    private var showsUnreadInMenuBar: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.showUnreadInMenuBarKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.showUnreadInMenuBarKey) }
+    }
 
     private enum StatusIconTone {
         case empty, normal, warning, critical
@@ -90,6 +100,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(withTitle: String(localized: "Reading Activity…"), action: #selector(showReadingActivity(_:)), keyEquivalent: "").target = self
         menu.addItem(withTitle: String(localized: "GitHub Sync…"), action: #selector(showGitHubSync(_:)), keyEquivalent: "").target = self
         menu.addItem(.separator())
+        unreadCountItem.target = self
+        menu.addItem(unreadCountItem)
         loginItem.target = self
         menu.addItem(loginItem)
         menu.addItem(.separator())
@@ -115,9 +127,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func showUnread(_ count: Int) {
+        unreadCount = count
         guard let button = statusItem?.button else { return }
         let tone: StatusIconTone = count > 200 ? .critical : count > 100 ? .warning : count > 0 ? .normal : .empty
-        let text = count > 0 ? " \(count)" : ""
+        let text = count > 0 && showsUnreadInMenuBar ? " \(count)" : ""
         if let color = tone.color, !text.isEmpty {
             let font = button.font ?? NSFont.menuBarFont(ofSize: 0)
             button.attributedTitle = NSAttributedString(
@@ -151,6 +164,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        unreadCountItem.state = showsUnreadInMenuBar ? .on : .off
+    }
+
+    @objc private func toggleUnreadCountInMenuBar(_ sender: NSMenuItem) {
+        showsUnreadInMenuBar.toggle()
+        showUnread(unreadCount)
     }
 
     // MARK: Open at login
