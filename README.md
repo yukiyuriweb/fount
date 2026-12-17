@@ -10,8 +10,8 @@ Many readers re-render articles in their own reader view, which breaks code bloc
 - RSS 2.0, RSS 1.0 (RDF) and Atom
 - Paste a page URL (e.g. `https://zenn.dev/topics/swift`) and Fount finds its feed
 - Import subscriptions from OPML (e.g. exported from NetNewsWire)
-- Refreshes on launch, every 30 minutes and on waking from sleep; unread count in the Dock and the menu bar, where the item turns yellow past 100 unread, red past 200, and dims when there are none
-- Closing the window keeps Fount in the menu bar, still refreshing, so articles that busy feeds push out of their latest items aren't missed; clicking the menu bar item opens the window again, and right-clicking it shows Refresh, Open at Login (on by default) and Quit
+- Refreshes on launch, every 30 minutes and on waking from sleep; unread count in the Dock; the menu bar icon turns yellow past 100 unread, red past 200, and dims when there are none, and can show the count beside it too
+- Closing the window keeps Fount in the menu bar, still refreshing, so articles that busy feeds push out of their latest items aren't missed; clicking the menu bar item opens the window again, and right-clicking it shows Refresh, Show Unread Count in Menu Bar (off by default), Open at Login (on by default) and Quit
 - Written in Swift with AppKit and WebKit only — no Electron, no dependencies
 
 ## Requirements
