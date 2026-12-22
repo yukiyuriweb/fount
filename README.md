@@ -16,8 +16,8 @@ Many readers re-render articles in their own reader view, which breaks code bloc
 
 ## Requirements
 
-- macOS 26 or later
-- Xcode or the Xcode Command Line Tools (Swift 6.2+)
+- macOS 27 or later
+- Xcode 27 or later (Swift 6.4+)
 
 ## Build
 
