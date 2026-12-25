@@ -112,7 +112,7 @@ enum ArticleOnly {
               for (const el of parent.children) {
                 if (kept.includes(el)) continue;
                 if (kept.some((k) => el.contains(k))) walk(el);
-                else if ([el, ...el.querySelectorAll("*")].some(shown)) found.push(el);
+                else if (shown(el) || [...el.querySelectorAll("*")].some(shown)) found.push(el);
               }
             };
             walk(document.body);
@@ -214,8 +214,10 @@ enum ArticleOnly {
               schedule(100);
             } else if (!content?.isConnected) {
               if (content || Date.now() < searchUntil) schedule(300);
-            } else if (status === "applied" && !clicked && records.some(appeared)) {
-              schedule(300);
+            } else if (status === "applied" && !clicked) {
+              if (records.some(appeared)) schedule(300);
+              // The lock can come after the dialog, on the page's root alone.
+              else if (records.some(({ target }) => target.contains(document.body))) unlockScrolling(content);
             }
           }).observe(document, {
             childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "open", "hidden"],
