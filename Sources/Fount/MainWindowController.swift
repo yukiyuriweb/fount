@@ -73,9 +73,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     init(store: Store) {
         self.store = store
         let configuration = WKWebViewConfiguration()
-        // Runs apart from the page's own scripts, so a page can neither see nor break it.
-        configuration.userContentController.addUserScript(WKUserScript(
-            source: Self.depthScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        Self.addUserScripts(to: configuration.userContentController)
         webView = WKWebView(frame: .zero, configuration: configuration)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -409,6 +407,15 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         measuringDepth = false
     }
 
+    /// They run apart from the page's own scripts, so a page can neither see nor break them. What surrounds the
+    /// article is hidden first, so that the depth is measured on what is shown.
+    private static func addUserScripts(to controller: WKUserContentController) {
+        for source in [ArticleOnly.userScript, depthScript] {
+            controller.addUserScript(WKUserScript(
+                source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        }
+    }
+
     /// Reports the deepest point the page has been scrolled to, as a fraction of its height, whenever it grows
     /// by at least 2 % or reaches the end. A page shorter than the window reports 1 at once.
     private static let depthScript = """
@@ -615,6 +622,16 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         }
     }
 
+    /// Takes effect on the page being read without reloading it.
+    @objc func toggleArticleOnly(_ sender: Any?) {
+        ArticleOnly.isEnabled.toggle()
+        let controller = webView.configuration.userContentController
+        controller.removeAllUserScripts()
+        Self.addUserScripts(to: controller)
+        webView.evaluateJavaScript(ArticleOnly.updateScript, in: nil, in: .defaultClient)
+        window?.toolbar?.validateVisibleItems()
+    }
+
     private func reloadWebViewPreservingDepth() {
         guard webView.url?.scheme?.hasPrefix("http") == true else { return }
         let keepDepth = measuringDepth || depthNavigation != nil
@@ -709,6 +726,8 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             item.state = unreadOnly ? .on : .off
         case #selector(toggleBlockAds(_:)):
             item.state = ContentBlocker.shared.isEnabled ? .on : .off
+        case #selector(toggleArticleOnly(_:)):
+            item.state = ArticleOnly.isEnabled ? .on : .off
         case #selector(sortFeeds(_:)):
             item.state = FeedSort.allCases[item.tag] == feedSort ? .on : .off
         case #selector(sortArticles(_:)):
@@ -747,6 +766,9 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         case #selector(refresh(_:)): return !store.isRefreshing
         case #selector(openInBrowser(_:)): return currentArticle != nil
         case #selector(clipToObsidian(_:)): return canClip
+        case #selector(toggleArticleOnly(_:)):
+            item.image = Self.articleOnlyImage
+            return true
         default: return true
         }
     }
@@ -782,16 +804,23 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     private static let addItem = NSToolbarItem.Identifier("add")
     private static let refreshItem = NSToolbarItem.Identifier("refresh")
     private static let filterItem = NSToolbarItem.Identifier("filter")
+    private static let articleOnlyItem = NSToolbarItem.Identifier("articleOnly")
     private static let clipItem = NSToolbarItem.Identifier("clip")
     private static let browserItem = NSToolbarItem.Identifier("browser")
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [.toggleSidebar, .sidebarTrackingSeparator, Self.filterItem, .flexibleSpace,
-         Self.refreshItem, Self.addItem, Self.clipItem, Self.browserItem]
+         Self.refreshItem, Self.addItem, Self.articleOnlyItem, Self.clipItem, Self.browserItem]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         toolbarDefaultItemIdentifiers(toolbar)
+    }
+
+    /// Filled while the setting is on.
+    private static var articleOnlyImage: NSImage? {
+        NSImage(systemSymbolName: ArticleOnly.isEnabled ? "doc.plaintext.fill" : "doc.plaintext",
+                accessibilityDescription: String(localized: "Article Only"))
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
@@ -808,6 +837,9 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         switch id {
         case Self.addItem: button(String(localized: "Add Feed"), "plus", #selector(addFeed(_:)))
         case Self.refreshItem: button(String(localized: "Refresh"), "arrow.clockwise", #selector(refresh(_:)))
+        case Self.articleOnlyItem:
+            button(String(localized: "Article Only"), "doc.plaintext", #selector(toggleArticleOnly(_:)))
+            item.image = Self.articleOnlyImage
         case Self.clipItem: button(String(localized: "Clip to Obsidian"), "scissors", #selector(clipToObsidian(_:)))
         case Self.browserItem: button(String(localized: "Open in Browser"), "safari", #selector(openInBrowser(_:)))
         case Self.filterItem:

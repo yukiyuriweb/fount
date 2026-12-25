@@ -19,6 +19,7 @@ Fount is a lightweight, native macOS RSS reader (Swift + AppKit + WebKit, no dep
 ## Conventions in the code
 
 - **Show articles as web pages; don't fetch or render article bodies.** That is the point of the app. `FeedParser` keeps the title, link, ID, date and thumbnail of each item, plus a plain-text excerpt (at most 300 characters) from the summary the feed itself carries, falling back to the start of its content. The excerpt is drawn faintly under the title to space the titles apart; it is not meant to be read.
+- **Article Only hides what surrounds the article; it never touches the article.** `ArticleOnly` finds the article's element (`<article>`, a few well-known body classes, `<main>`) in the live page and hides the elements outside it, so the original page rule above still holds. When unsure (a list of posts, a short page, mostly links, no title), it leaves the page alone. Hiding must not change the article's width: an element whose removal would do so keeps its space (`visibility: hidden`). If the width or the look of a `<pre>` still changes, everything is undone. Don't restyle, move or extract the article's content to cover more sites.
 - **Never fetch on the main thread.** `Fetcher` is nonisolated and called from `Task`s; results come back to the `@MainActor` `Store`.
 - **Change data only through `Store`.** Every change goes through `changed()`, which recounts unread articles, notifies the window and schedules a save one second later. `applicationWillTerminate` saves immediately.
 - **Never drop an article the feed still lists.** `merge` keeps up to 200 older articles per feed, plus everything in the latest fetch; dropping a listed one would bring it back as unread on the next refresh.
@@ -39,4 +40,4 @@ Fount is a lightweight, native macOS RSS reader (Swift + AppKit + WebKit, no dep
 
 - The name means a spring or source, as in "a fount of ideas". It replaced the working name Rill before the first merge. Its closeness to "font" was considered and accepted.
 - Built to replace Reeder Classic (paid) and NetNewsWire, whose reader view didn't show Zenn and Qiita code blocks properly.
-- Features deliberately left out so far: folders, sync, full-text search, content blocking, and a reader view.
+- Features deliberately left out so far: folders, sync, full-text search, content blocking, and a reader view that extracts and redraws articles (Article Only is not one: it keeps the original page, so code blocks stay intact).

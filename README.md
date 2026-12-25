@@ -4,6 +4,7 @@ A lightweight, native macOS RSS reader that shows every article as its original 
 
 Many readers re-render articles in their own reader view, which breaks code blocks and layouts on sites such as Zenn and Qiita. Fount loads the page itself in WebKit, so it looks exactly as it does in Safari.
 
+- Article Only (on by default) hides the site's header, sidebars and footer around the article, leaving the article itself exactly as the site draws it; pages where the article can't be told for sure are shown whole
 - Three panes: feeds, articles, and the article's web page
 - The article list shows each title with its feed, its time, a faint two-line excerpt from the feed, and the feed's thumbnail
 - A sparkle before the feed marks unread articles you are likely to open, guessed from the articles you opened and scrolled past before (shown once a few weeks of reading history have built up)
@@ -33,6 +34,7 @@ This produces `build/Fount.app`. `./build.sh --install` also copies it to `~/App
 - In the article list: `j` / `k` next / previous article, `Space` / `Shift-Space` scroll the page, `o` or `Return` open in the browser, `m` toggle read.
 - ⌘K marks all articles in the current feed as read. ⇧⌘U shows unread articles only; articles you read stay listed until the next ⌘R, so you can go back to them.
 - Scrolling the article list marks the articles that scroll past its top as read, and clears the page so the article just read doesn't distract from picking the next.
+- ⇧⌘R, or the page button in the toolbar, turns Article Only on or off for all pages, without reloading the one being read.
 - ⌘-click a link in the page to open it in your browser: the one picked in Article › Browser, or the system default. ⌘+ / ⌘- zoom the page; ⌥⌘+ / ⌥⌘- change the size of the article titles in the list.
 
 Subscriptions and articles are stored in `~/Library/Application Support/Fount/state.json`.
