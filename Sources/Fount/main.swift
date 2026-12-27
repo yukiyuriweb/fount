@@ -222,6 +222,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let fileMenu = NSMenu(title: String(localized: "File"))
         fileMenu.addItem(withTitle: String(localized: "Add Feed…"), action: #selector(MainWindowController.addFeed(_:)), keyEquivalent: "n")
+        fileMenu.addItem(withTitle: String(localized: "Add URLs to Save for Later…"), action: #selector(MainWindowController.importURLsToSaveLater(_:)), keyEquivalent: "")
         fileMenu.addItem(withTitle: String(localized: "Import OPML…"), action: #selector(MainWindowController.importOPML(_:)), keyEquivalent: "")
         fileMenu.addItem(withTitle: String(localized: "Export OPML…"), action: #selector(MainWindowController.exportOPML(_:)), keyEquivalent: "")
         fileMenu.addItem(withTitle: String(localized: "Refresh"), action: #selector(MainWindowController.refresh(_:)), keyEquivalent: "r")
@@ -273,6 +274,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let articleMenu = NSMenu(title: String(localized: "Article"))
         articleMenu.addItem(withTitle: String(localized: "Open in Browser"), action: #selector(MainWindowController.openInBrowser(_:)), keyEquivalent: "\r")
+        articleMenu.addItem(withTitle: String(localized: "Save for Later"), action: #selector(MainWindowController.toggleSaveForLater(_:)), keyEquivalent: "")
         articleMenu.addItem(withTitle: String(localized: "Clip to Obsidian"), action: #selector(MainWindowController.clipToObsidian(_:)), keyEquivalent: "O").keyEquivalentModifierMask = [.command, .shift]
         articleMenu.addItem(withTitle: String(localized: "Copy Link"), action: #selector(MainWindowController.copyLink(_:)), keyEquivalent: "C").keyEquivalentModifierMask = [.command, .shift]
         articleMenu.addItem(withTitle: String(localized: "Mark as Read"), action: #selector(MainWindowController.toggleRead(_:)), keyEquivalent: "U").keyEquivalentModifierMask = [.command, .shift, .option]

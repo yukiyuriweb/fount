@@ -9,18 +9,44 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
 
     private let store: Store
     private let clipper = ObsidianClipper()
+    private let bodyExtractor: SavedBodyExtractor
     private let feedTable = NSTableView()
     private let articleTable = ArticleTableView()
     private let webView: WKWebView
     private let filter = NSSegmentedControl(labels: [String(localized: "All"), String(localized: "Unread")],
                                             trackingMode: .selectOne, target: nil, action: nil)
 
-    /// nil shows the articles of every feed.
-    private var selectedFeed: String?
+    private enum SidebarScope: Equatable {
+        case all
+        case saved
+        case feed(String)
+    }
+
+    private enum ListRow {
+        case article(Article)
+        case savedHeader(String)
+        case saved(SavedArticle, resurfaced: Bool)
+        case showAllSaved(remaining: Int)
+    }
+
+    private static let initialSavedLimit = 10
+    private static let feedRowOffset = 2
+    private static let savedDepthPrefix = "saved:"
+
+    private var sidebarScope: SidebarScope = .all
+    private var selectedFeed: String? {
+        if case .feed(let url) = sidebarScope { return url }
+        return nil
+    }
+    private var isSavedScope: Bool { sidebarScope == .saved }
+    private var showFinishedSaved = false
+    private var showAllSaved = false
     private var selectedKey: String?
     private var loadedKey: String?
     private var visible: [Article] = []
+    private var visibleRows: [ListRow] = []
     private var unreadOnly = UserDefaults.standard.bool(forKey: "unreadOnly")
+    private var pendingRestoreScroll: (key: String, position: Double)?
     /// Articles read since the last Refresh. They stay listed under Unread, so the reader can go back to them,
     /// until Refresh clears them out together.
     private var keptRead: Set<String> = []
@@ -72,6 +98,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
 
     init(store: Store) {
         self.store = store
+        self.bodyExtractor = SavedBodyExtractor(store: store)
         let configuration = WKWebViewConfiguration()
         Self.addUserScripts(to: configuration.userContentController)
         webView = WKWebView(frame: .zero, configuration: configuration)
@@ -150,6 +177,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
 
         store.onChange = { [unowned self] in self.storeChanged() }
         clipper.onStateChange = { [unowned self] in self.updateWindowStatus() }
+        store.refreshResurface()
         storeChanged()
         loadInterest()
         feedTable.selectRowIndexes([0], byExtendingSelection: false)
@@ -214,10 +242,23 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         }
         if sortDescending { feeds.reverse() }
         feedTable.reloadData()
-        let row = selectedFeed.flatMap { url in feeds.firstIndex { $0.url == url }.map { $0 + 1 } } ?? 0
-        if selectedFeed != nil && row == 0 { selectedFeed = nil }  // the feed was removed
+        let row: Int
+        switch sidebarScope {
+        case .all:
+            row = 0
+        case .saved:
+            row = 1
+        case .feed(let url):
+            if let index = feeds.firstIndex(where: { $0.url == url }) {
+                row = index + Self.feedRowOffset
+            } else {
+                sidebarScope = .all
+                row = 0
+            }
+        }
         feedTable.selectRowIndexes([row], byExtendingSelection: false)
         reloading = false
+        updateFilterLabels()
         reloadArticles()
 
         let total = store.totalUnread
@@ -255,13 +296,66 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         window?.toolbar?.validateVisibleItems()
     }
 
+    private func updateFilterLabels() {
+        if isSavedScope {
+            filter.setLabel(String(localized: "Saved"), forSegment: 0)
+            filter.setLabel(String(localized: "Finished"), forSegment: 1)
+            filter.selectedSegment = showFinishedSaved ? 1 : 0
+        } else {
+            filter.setLabel(String(localized: "All"), forSegment: 0)
+            filter.setLabel(String(localized: "Unread"), forSegment: 1)
+            filter.selectedSegment = unreadOnly ? 1 : 0
+        }
+    }
+
     private func reloadArticles() {
+        if isSavedScope {
+            visible = []
+            visibleRows = []
+            if showFinishedSaved {
+                let finished = store.savedArticles.filter { $0.status == .finished }
+                let limit = showAllSaved ? finished.count : min(finished.count, Self.initialSavedLimit)
+                visibleRows.append(contentsOf: finished.prefix(limit).map { .saved($0, resurfaced: false) })
+                if finished.count > limit {
+                    visibleRows.append(.showAllSaved(remaining: finished.count - limit))
+                }
+            } else {
+                let resurfaced = store.resurfacedArticles()
+                if !resurfaced.isEmpty {
+                    visibleRows.append(.savedHeader(String(localized: "From Your Archive")))
+                    visibleRows.append(contentsOf: resurfaced.map { .saved($0, resurfaced: true) })
+                }
+                let unread = store.savedArticles.filter { $0.status == .unread }
+                if !unread.isEmpty {
+                    if !resurfaced.isEmpty {
+                        visibleRows.append(.savedHeader(String(localized: "Saved")))
+                    }
+                    let limit = showAllSaved ? unread.count : min(unread.count, Self.initialSavedLimit)
+                    visibleRows.append(contentsOf: unread.prefix(limit).map { .saved($0, resurfaced: false) })
+                    if unread.count > limit {
+                        visibleRows.append(.showAllSaved(remaining: unread.count - limit))
+                    }
+                }
+            }
+            reloading = true
+            articleTable.reloadData()
+            if let key = selectedKey, let row = visibleRows.firstIndex(where: {
+                if case .saved(let item, _) = $0 { return Self.savedDepthPrefix + item.id == key }
+                return false
+            }) {
+                articleTable.selectRowIndexes([row], byExtendingSelection: false)
+            }
+            reloading = false
+            return
+        }
+
         visible = store.articles.filter {
             (selectedFeed == nil || $0.feed == selectedFeed)
                 // Keep articles read since the last Refresh, and the open one, listed after they turn read.
                 && (!unreadOnly || !$0.read || keptRead.contains($0.key) || $0.key == selectedKey)
         }
         if oldestFirst { visible.reverse() }  // the store keeps articles newest first
+        visibleRows = visible.map { .article($0) }
         reloading = true
         articleTable.reloadData()
         if let key = selectedKey, let row = visible.firstIndex(where: { $0.key == key }) {
@@ -286,7 +380,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     /// moved the list down, were never scrolled past and stay as they are. Marked articles stay listed until
     /// Refresh, like opened ones, so the rows don't shift under the pointer.
     private func markScrolledPastRead() {
-        guard !reloading, let start = liveScrollStartRow else { return }
+        guard !isSavedScope, !reloading, let start = liveScrollStartRow else { return }
         let first = min(firstVisibleRow(), visible.count)
         guard first > start else { return }
         scrolledPast.formUnion(visible[start..<first].lazy.filter { !$0.read }.map(\.key))
@@ -331,7 +425,29 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     // MARK: Tables
 
     func numberOfRows(in tableView: NSTableView) -> Int {
-        tableView === feedTable ? feeds.count + 1 : visible.count
+        tableView === feedTable ? feeds.count + Self.feedRowOffset : visibleRows.count
+    }
+
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+        if tableView === feedTable { return 26 }
+        guard visibleRows.indices.contains(row) else { return rowMetrics.rowHeight }
+        switch visibleRows[row] {
+        case .savedHeader: return 28
+        case .showAllSaved: return 40
+        case .article, .saved: return rowMetrics.rowHeight
+        }
+    }
+
+    func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool {
+        guard tableView === articleTable, visibleRows.indices.contains(row) else { return false }
+        if case .savedHeader = visibleRows[row] { return true }
+        return false
+    }
+
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
+        guard tableView === articleTable, visibleRows.indices.contains(row) else { return true }
+        if case .savedHeader = visibleRows[row] { return false }
+        return true
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -340,18 +456,38 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             if row == 0 {
                 cell.show(title: String(localized: "All Articles"), symbol: "tray.full",
                           unread: store.totalUnread, error: nil, dead: false)
+            } else if row == 1 {
+                cell.show(title: String(localized: "Save for Later"), symbol: "bookmark",
+                          unread: store.savedUnreadCount, error: nil, dead: false)
             } else {
-                let feed = feeds[row - 1]
+                let feed = feeds[row - Self.feedRowOffset]
                 cell.show(title: feed.title, symbol: "dot.radiowaves.up.forward",
                           unread: store.unreadCounts[feed.url] ?? 0, error: store.errors[feed.url], dead: feed.looksDead)
             }
             return cell
         }
-        let cell = tableView.makeView(withIdentifier: Self.articleColumn, owner: nil) as? ArticleCell ?? ArticleCell()
-        let article = visible[row]
-        cell.show(article, feedTitle: selectedFeed == nil ? store.feed(article.feed)?.title : nil,
-                  likely: isLikely(article), metrics: rowMetrics)
-        return cell
+        guard visibleRows.indices.contains(row) else { return nil }
+        switch visibleRows[row] {
+        case .article(let article):
+            let cell = tableView.makeView(withIdentifier: Self.articleColumn, owner: nil) as? ArticleCell ?? ArticleCell()
+            cell.show(article, feedTitle: selectedFeed == nil ? store.feed(article.feed)?.title : nil,
+                      likely: isLikely(article), metrics: rowMetrics)
+            return cell
+        case .savedHeader(let title):
+            let id = NSUserInterfaceItemIdentifier("savedHeader")
+            let cell = tableView.makeView(withIdentifier: id, owner: nil) as? ListHeaderCell ?? ListHeaderCell()
+            cell.show(title)
+            return cell
+        case .saved(let item, let resurfaced):
+            let cell = tableView.makeView(withIdentifier: Self.articleColumn, owner: nil) as? ArticleCell ?? ArticleCell()
+            cell.showSaved(item, resurfaced: resurfaced, metrics: rowMetrics)
+            return cell
+        case .showAllSaved(let remaining):
+            let id = NSUserInterfaceItemIdentifier("showAllSaved")
+            let cell = tableView.makeView(withIdentifier: id, owner: nil) as? ShowAllCell ?? ShowAllCell()
+            cell.show(remaining: remaining)
+            return cell
+        }
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
@@ -359,26 +495,53 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         let table = notification.object as! NSTableView
         if table === feedTable {
             let row = feedTable.selectedRow
-            selectedFeed = row > 0 ? feeds[row - 1].url : nil
+            if row == 0 {
+                sidebarScope = .all
+            } else if row == 1 {
+                sidebarScope = .saved
+                showAllSaved = false
+                store.refreshResurface()
+            } else if row >= Self.feedRowOffset {
+                sidebarScope = .feed(feeds[row - Self.feedRowOffset].url)
+            } else {
+                sidebarScope = .all
+            }
             // A new scope no longer keeps the open, read article listed under Unread.
             selectedKey = nil
+            updateFilterLabels()
             reloadArticles()
             articleTable.scrollRowToVisible(0)
-            // Open the top article right away (selecting it opens it below), or clear the page if there is none.
-            if visible.isEmpty {
-                showPlaceholder()
-            } else {
+            // Open the top selectable article right away, or clear the page if there is none.
+            if let firstSelectable = visibleRows.firstIndex(where: {
+                switch $0 {
+                case .article, .saved: return true
+                case .savedHeader, .showAllSaved: return false
+                }
+            }) {
                 openingTopArticle = true
-                articleTable.selectRowIndexes([0], byExtendingSelection: false)
+                articleTable.selectRowIndexes([firstSelectable], byExtendingSelection: false)
                 openingTopArticle = false
+            } else {
+                showPlaceholder()
             }
-        } else if articleTable.selectedRow >= 0 {
-            open(visible[articleTable.selectedRow])
+        } else if articleTable.selectedRow >= 0, visibleRows.indices.contains(articleTable.selectedRow) {
+            switch visibleRows[articleTable.selectedRow] {
+            case .article(let article):
+                open(article)
+            case .saved(let item, let resurfaced):
+                openSaved(item, resurfaced: resurfaced)
+            case .showAllSaved:
+                showAllSaved = true
+                reloadArticles()
+            case .savedHeader:
+                break
+            }
         }
     }
 
     private func open(_ article: Article) {
         selectedKey = article.key
+        pendingRestoreScroll = nil
         if loadedKey != article.key, let url = URL(string: article.link) {
             finishReading()
             loadedKey = article.key
@@ -391,6 +554,25 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         if !openingTopArticle { record(.opened, [article]) }
     }
 
+    private func openSaved(_ item: SavedArticle, resurfaced: Bool) {
+        let key = Self.savedDepthPrefix + item.id
+        selectedKey = key
+        if loadedKey != key, let url = URL(string: item.url) {
+            finishReading()
+            loadedKey = key
+            depthKey = key
+            if let position = item.scrollPosition, position > 0.01, position < 0.99 {
+                pendingRestoreScroll = (key: key, position: position)
+            } else {
+                pendingRestoreScroll = nil
+            }
+            depthNavigation = webView.load(URLRequest(url: url))
+        }
+        if resurfaced && !openingTopArticle {
+            store.markResurfaceOpened(id: item.id)
+        }
+    }
+
     private func record(_ kind: History.Kind, _ articles: [Article]) {
         History.record(kind, articles) { [store] in store.feed($0)?.title }
     }
@@ -398,8 +580,13 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     /// Records how far the article on the page was scrolled, if its page reported it, and stops measuring.
     /// Called when another article or the placeholder replaces it, and when Fount quits.
     func finishReading() {
-        if let key = depthKey, let depth, let article = store.articles.first(where: { $0.key == key }) {
-            History.record(.depth, [article], depth: depth) { [store] in store.feed($0)?.title }
+        if let key = depthKey, let depth {
+            if key.hasPrefix(Self.savedDepthPrefix) {
+                let id = String(key.dropFirst(Self.savedDepthPrefix.count))
+                store.setSavedScrollPosition(id: id, depth)
+            } else if let article = store.articles.first(where: { $0.key == key }) {
+                History.record(.depth, [article], depth: depth) { [store] in store.feed($0)?.title }
+            }
         }
         depthKey = nil
         depth = nil
@@ -443,13 +630,24 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
 
     private var currentArticle: Article? {
         let row = articleTable.clickedRow >= 0 ? articleTable.clickedRow : articleTable.selectedRow
-        return visible.indices.contains(row) ? visible[row] : nil
+        guard visibleRows.indices.contains(row), case .article(let article) = visibleRows[row] else { return nil }
+        return article
+    }
+
+    private var currentSavedArticle: SavedArticle? {
+        let row = articleTable.clickedRow >= 0 ? articleTable.clickedRow : articleTable.selectedRow
+        guard visibleRows.indices.contains(row), case .saved(let item, _) = visibleRows[row] else { return nil }
+        return item
+    }
+
+    private var currentLink: String? {
+        currentArticle?.link ?? currentSavedArticle?.url
     }
 
     /// The feed the sidebar's context menu was opened on, or else the selected one.
     private var clickedFeed: String? {
         let row = feedTable.clickedRow >= 0 ? feedTable.clickedRow : feedTable.selectedRow
-        return row > 0 ? feeds[row - 1].url : nil
+        return row >= Self.feedRowOffset ? feeds[row - Self.feedRowOffset].url : nil
     }
 
     /// The feed a sidebar context-menu item was built for, or else `clickedFeed`. The item keeps the URL
@@ -471,16 +669,27 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         case "o", "\r": openInBrowser(nil)
         case "c": clipToObsidian(nil)
         case "m": toggleRead(nil)
+        case "l": toggleSaveForLater(nil)
         default: return false
         }
         return true
     }
 
     private func move(_ delta: Int) {
-        let row = max(0, min(visible.count - 1, articleTable.selectedRow + delta))
-        guard visible.indices.contains(row) else { return }
-        articleTable.selectRowIndexes([row], byExtendingSelection: false)
-        articleTable.scrollRowToVisible(row)
+        guard !visibleRows.isEmpty else { return }
+        var row = articleTable.selectedRow
+        if row < 0 { row = delta > 0 ? 0 : visibleRows.count - 1 }
+        else { row += delta }
+        while visibleRows.indices.contains(row) {
+            switch visibleRows[row] {
+            case .article, .saved:
+                articleTable.selectRowIndexes([row], byExtendingSelection: false)
+                articleTable.scrollRowToVisible(row)
+                return
+            case .savedHeader, .showAllSaved:
+                row += delta >= 0 ? 1 : -1
+            }
+        }
     }
 
     // MARK: Actions
@@ -520,7 +729,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
             do {
                 let (feedURL, parsed) = try await Fetcher.discover(url)
                 store.add(feedURL.absoluteString, parsed)
-                selectedFeed = feedURL.absoluteString
+                sidebarScope = .feed(feedURL.absoluteString)
             } catch {
                 showError(error)
             }
@@ -567,21 +776,29 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     }
 
     @objc func filterChanged(_ sender: NSSegmentedControl) {
+        if isSavedScope {
+            showFinishedSaved = sender.selectedSegment == 1
+            showAllSaved = false
+            reloadArticles()
+            return
+        }
         unreadOnly = sender.selectedSegment == 1
         UserDefaults.standard.set(unreadOnly, forKey: "unreadOnly")
         reloadArticles()
     }
 
     @objc func toggleUnreadOnly(_ sender: Any?) {
+        guard !isSavedScope else { return }
         filter.selectedSegment = unreadOnly ? 0 : 1
         filterChanged(filter)
     }
 
     @objc func openInBrowser(_ sender: Any?) {
         // Prefer the page the reader is on, in case a link inside the article was followed.
+        let fallbackURL = currentLink.flatMap { URL(string: $0) }
         let url = sender is NSMenuItem && articleTable.clickedRow >= 0
-            ? currentArticle.flatMap { URL(string: $0.link) }
-            : webView.url?.scheme?.hasPrefix("http") == true ? webView.url : currentArticle.flatMap { URL(string: $0.link) }
+            ? fallbackURL
+            : webView.url?.scheme?.hasPrefix("http") == true ? webView.url : fallbackURL
         if let url {
             Browser.open(url)
             if let article = currentArticle { record(.browser, [article]) }
@@ -594,9 +811,166 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     }
 
     @objc func copyLink(_ sender: Any?) {
-        guard let link = currentArticle?.link else { return }
+        guard let link = currentLink else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(link, forType: .string)
+    }
+
+    // MARK: Save for Later
+
+    @objc func toggleSaveForLater(_ sender: Any?) {
+        if let saved = currentSavedArticle {
+            removeSavedWithUndo(saved)
+            return
+        }
+        guard let article = currentArticle else { return }
+        if let existing = store.savedArticle(forURL: article.link) {
+            removeSavedWithUndo(existing)
+            return
+        }
+        saveArticleWithUndo(article)
+    }
+
+    private func saveArticleWithUndo(_ article: Article) {
+        let feedTitle = store.feed(article.feed)?.title
+        guard let saved = store.saveArticle(article, feedTitle: feedTitle) else { return }
+        let wasUnread = !article.read
+        if wasUnread {
+            keptRead.insert(article.key)
+            store.setRead(article.key, true)
+        }
+        bodyExtractor.enqueue(id: saved.id, url: saved.url, liveWebView: webView)
+
+        if let undo = window?.undoManager {
+            undo.registerUndo(withTarget: self) { target in
+                target.undoSaveArticle(savedID: saved.id, originalArticleKey: article.key, restoreUnread: wasUnread)
+            }
+            undo.setActionName(String(localized: "Save for Later"))
+        }
+        move(1)
+        window?.toolbar?.validateVisibleItems()
+    }
+
+    private func undoSaveArticle(savedID: String, originalArticleKey: String, restoreUnread: Bool) {
+        bodyExtractor.cancel(id: savedID)
+        let backupData = SavedBodyStore.loadSync(id: savedID, in: store.savedBodyDirectory)
+            .flatMap { try? JSONEncoder().encode($0) }
+        guard let removed = store.removeSaved(id: savedID) else { return }
+        let dir = store.savedBodyDirectory
+        Task { await SavedBodyStore.delete(id: savedID, in: dir) }
+        if restoreUnread {
+            store.setRead(originalArticleKey, false)
+        }
+        if let undo = window?.undoManager {
+            undo.registerUndo(withTarget: self) { target in
+                target.redoSaveArticle(removed, bodyData: backupData, originalArticleKey: originalArticleKey, markRead: restoreUnread)
+            }
+            undo.setActionName(String(localized: "Save for Later"))
+        }
+        window?.toolbar?.validateVisibleItems()
+    }
+
+    private func redoSaveArticle(_ item: SavedArticle, bodyData: Data?, originalArticleKey: String, markRead: Bool) {
+        store.restoreSaved(item)
+        if markRead {
+            keptRead.insert(originalArticleKey)
+            store.setRead(originalArticleKey, true)
+        }
+        if let bodyData {
+            let dir = store.savedBodyDirectory
+            Task { try? await SavedBodyStore.saveRaw(bodyData, id: item.id, in: dir) }
+        } else if item.bodyStatus != .saved {
+            bodyExtractor.enqueue(id: item.id, url: item.url, liveWebView: nil)
+        }
+        if let undo = window?.undoManager {
+            undo.registerUndo(withTarget: self) { target in
+                target.undoSaveArticle(savedID: item.id, originalArticleKey: originalArticleKey, restoreUnread: markRead)
+            }
+            undo.setActionName(String(localized: "Save for Later"))
+        }
+        window?.toolbar?.validateVisibleItems()
+    }
+
+    private func removeSavedWithUndo(_ item: SavedArticle) {
+        bodyExtractor.cancel(id: item.id)
+        let backupRaw = try? Data(contentsOf: SavedBodyStore.fileURL(for: item.id, in: store.savedBodyDirectory))
+        guard let removed = store.removeSaved(id: item.id) else { return }
+        let dir = store.savedBodyDirectory
+        Task { await SavedBodyStore.delete(id: item.id, in: dir) }
+
+        if let undo = window?.undoManager {
+            undo.registerUndo(withTarget: self) { target in
+                target.restoreSavedWithUndo(removed, bodyData: backupRaw)
+            }
+            undo.setActionName(String(localized: "Remove from Save for Later"))
+        }
+        window?.toolbar?.validateVisibleItems()
+    }
+
+    private func restoreSavedWithUndo(_ item: SavedArticle, bodyData: Data?) {
+        store.restoreSaved(item)
+        if let bodyData {
+            let dir = store.savedBodyDirectory
+            Task { try? await SavedBodyStore.saveRaw(bodyData, id: item.id, in: dir) }
+        }
+        if let undo = window?.undoManager {
+            undo.registerUndo(withTarget: self) { target in
+                target.removeSavedWithUndo(item)
+            }
+            undo.setActionName(String(localized: "Remove from Save for Later"))
+        }
+        window?.toolbar?.validateVisibleItems()
+    }
+
+    @objc func toggleSavedFinished(_ sender: Any?) {
+        guard let item = currentSavedArticle else { return }
+        store.setSavedStatus(id: item.id, item.isFinished ? .unread : .finished)
+    }
+
+    @objc func retrySaveBody(_ sender: Any?) {
+        guard let item = currentSavedArticle else { return }
+        store.markSavedBodyPending(id: item.id)
+        bodyExtractor.enqueue(id: item.id, url: item.url, liveWebView: webView)
+    }
+
+    @objc func importURLsToSaveLater(_ sender: Any?) {
+        guard let window else { return }
+        let alert = NSAlert()
+        alert.messageText = String(localized: "Add URLs to Save for Later")
+        alert.informativeText = String(localized: "Paste one or more lines containing http or https URLs. Duplicate URLs are skipped.")
+
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 420, height: 180))
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .bezelBorder
+        let textView = NSTextView(frame: scroll.bounds)
+        textView.isRichText = false
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        textView.autoresizingMask = [.width]
+        scroll.documentView = textView
+
+        alert.accessoryView = scroll
+        alert.addButton(withTitle: String(localized: "Add"))
+        alert.addButton(withTitle: String(localized: "Cancel"))
+        alert.window.initialFirstResponder = textView
+
+        alert.beginSheetModal(for: window) { [weak self] response in
+            MainActor.assumeIsolated {
+                guard let self, response == .alertFirstButtonReturn else { return }
+                let extracted = URLNormalizer.extractURLs(from: textView.string)
+                let result = self.store.addSavedURLs(extracted.urls)
+                let totalInvalid = extracted.invalidCount + result.invalidCount
+                for entry in result.added {
+                    self.bodyExtractor.enqueue(id: entry.id, url: entry.url, liveWebView: nil)
+                }
+                let summary = NSAlert()
+                summary.messageText = String(localized: "URLs Imported")
+                summary.informativeText = String(localized: "Added: \(result.added.count)\nDuplicates skipped: \(result.duplicateCount)\nInvalid lines: \(totalInvalid)")
+                summary.addButton(withTitle: String(localized: "OK"))
+                summary.beginSheetModal(for: window)
+            }
+        }
     }
 
     private var canClip: Bool {
@@ -743,7 +1117,24 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         case #selector(chooseBrowser(_:)):
             item.state = (item.representedObject as? URL)?.path == Browser.chosen?.path ? .on : .off
         case #selector(openInBrowser(_:)), #selector(copyLink(_:)):
-            return currentArticle != nil
+            return currentLink != nil
+        case #selector(toggleSaveForLater(_:)):
+            if currentSavedArticle != nil {
+                item.title = String(localized: "Remove from Save for Later")
+                return true
+            }
+            if let article = currentArticle {
+                let isSaved = store.savedArticle(forURL: article.link) != nil
+                item.title = isSaved ? String(localized: "Remove from Save for Later") : String(localized: "Save for Later")
+                return true
+            }
+            return false
+        case #selector(toggleSavedFinished(_:)):
+            guard let saved = currentSavedArticle else { return false }
+            item.title = saved.isFinished ? String(localized: "Move Back to Saved") : String(localized: "Mark as Finished")
+            return true
+        case #selector(retrySaveBody(_:)):
+            return currentSavedArticle?.bodyStatus == .failed
         case #selector(clipToObsidian(_:)):
             return canClip
         case #selector(toggleRead(_:)):
@@ -764,7 +1155,12 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
         switch item.action {
         case #selector(refresh(_:)): return !store.isRefreshing
-        case #selector(openInBrowser(_:)): return currentArticle != nil
+        case #selector(openInBrowser(_:)): return currentLink != nil
+        case #selector(toggleSaveForLater(_:)):
+            let saved = currentSavedArticle != nil || (currentArticle.flatMap { store.savedArticle(forURL: $0.link) } != nil)
+            item.image = NSImage(systemSymbolName: saved ? "bookmark.fill" : "bookmark",
+                                 accessibilityDescription: String(localized: "Save for Later"))
+            return currentLink != nil
         case #selector(clipToObsidian(_:)): return canClip
         case #selector(toggleArticleOnly(_:)):
             item.image = Self.articleOnlyImage
@@ -785,17 +1181,39 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         menu.removeAllItems()
         if menu === feedTable.menu {
             guard feedTable.clickedRow >= 0 else { return }
+            guard feedTable.clickedRow != 1 else { return }
             let url = clickedFeed
             menu.addItem(withTitle: String(localized: "Mark All as Read"), action: #selector(markAllRead(_:)), keyEquivalent: "").representedObject = url
-            guard feedTable.clickedRow > 0 else { return }
+            guard feedTable.clickedRow >= Self.feedRowOffset else { return }
             menu.addItem(withTitle: String(localized: "Copy Feed URL"), action: #selector(copyFeedURL(_:)), keyEquivalent: "").representedObject = url
             menu.addItem(.separator())
             menu.addItem(withTitle: String(localized: "Unsubscribe…"), action: #selector(unsubscribe(_:)), keyEquivalent: "").representedObject = url
         } else {
-            guard articleTable.clickedRow >= 0 else { return }
-            menu.addItem(withTitle: String(localized: "Open in Browser"), action: #selector(openInBrowser(_:)), keyEquivalent: "")
-            menu.addItem(withTitle: String(localized: "Copy Link"), action: #selector(copyLink(_:)), keyEquivalent: "")
-            menu.addItem(withTitle: String(localized: "Mark as Read"), action: #selector(toggleRead(_:)), keyEquivalent: "")
+            let row = articleTable.clickedRow
+            guard visibleRows.indices.contains(row) else { return }
+            switch visibleRows[row] {
+            case .article(let article):
+                menu.addItem(withTitle: String(localized: "Open in Browser"), action: #selector(openInBrowser(_:)), keyEquivalent: "")
+                menu.addItem(withTitle: String(localized: "Copy Link"), action: #selector(copyLink(_:)), keyEquivalent: "")
+                let isSaved = store.savedArticle(forURL: article.link) != nil
+                menu.addItem(withTitle: isSaved ? String(localized: "Remove from Save for Later") : String(localized: "Save for Later"),
+                             action: #selector(toggleSaveForLater(_:)), keyEquivalent: "")
+                menu.addItem(withTitle: String(localized: "Mark as Read"), action: #selector(toggleRead(_:)), keyEquivalent: "")
+            case .saved(let item, _):
+                menu.addItem(withTitle: String(localized: "Open in Browser"), action: #selector(openInBrowser(_:)), keyEquivalent: "")
+                menu.addItem(withTitle: String(localized: "Copy Link"), action: #selector(copyLink(_:)), keyEquivalent: "")
+                menu.addItem(withTitle: item.isFinished ? String(localized: "Move Back to Saved") : String(localized: "Mark as Finished"),
+                             action: #selector(toggleSavedFinished(_:)), keyEquivalent: "")
+                if item.bodyStatus == .failed {
+                    menu.addItem(withTitle: String(localized: "Retry Saving Article Body"),
+                                 action: #selector(retrySaveBody(_:)), keyEquivalent: "")
+                }
+                menu.addItem(.separator())
+                menu.addItem(withTitle: String(localized: "Remove from Save for Later"),
+                             action: #selector(toggleSaveForLater(_:)), keyEquivalent: "")
+            case .savedHeader, .showAllSaved:
+                break
+            }
         }
     }
 
@@ -804,13 +1222,14 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
     private static let addItem = NSToolbarItem.Identifier("add")
     private static let refreshItem = NSToolbarItem.Identifier("refresh")
     private static let filterItem = NSToolbarItem.Identifier("filter")
+    private static let saveLaterItem = NSToolbarItem.Identifier("saveLater")
     private static let articleOnlyItem = NSToolbarItem.Identifier("articleOnly")
     private static let clipItem = NSToolbarItem.Identifier("clip")
     private static let browserItem = NSToolbarItem.Identifier("browser")
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [.toggleSidebar, .sidebarTrackingSeparator, Self.filterItem, .flexibleSpace,
-         Self.refreshItem, Self.addItem, Self.articleOnlyItem, Self.clipItem, Self.browserItem]
+         Self.refreshItem, Self.addItem, Self.saveLaterItem, Self.articleOnlyItem, Self.clipItem, Self.browserItem]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -837,6 +1256,7 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
         switch id {
         case Self.addItem: button(String(localized: "Add Feed"), "plus", #selector(addFeed(_:)))
         case Self.refreshItem: button(String(localized: "Refresh"), "arrow.clockwise", #selector(refresh(_:)))
+        case Self.saveLaterItem: button(String(localized: "Save for Later"), "bookmark", #selector(toggleSaveForLater(_:)))
         case Self.articleOnlyItem:
             button(String(localized: "Article Only"), "doc.plaintext", #selector(toggleArticleOnly(_:)))
             item.image = Self.articleOnlyImage
@@ -861,6 +1281,17 @@ final class MainWindowController: NSWindowController, NSTableViewDataSource, NST
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         window?.toolbar?.validateVisibleItems()
+        if let pending = pendingRestoreScroll, pending.key == loadedKey {
+            pendingRestoreScroll = nil
+            let js = """
+                (() => {
+                  const h = document.documentElement.scrollHeight;
+                  const y = Math.max(0, h * \(pending.position) - window.innerHeight);
+                  window.scrollTo(0, y);
+                })();
+                """
+            webView.evaluateJavaScript(js)
+        }
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -989,6 +1420,8 @@ final class ArticleCell: NSTableCellView {
     private var unread = false
     /// Marked with a sparkle before the feed and time, for articles the reading history suggests opening.
     private var likely = false
+    private var bodyFailed = false
+    private var bodyErrorText: String?
     private var metaText = ""
     private var metrics = ArticleRowMetrics(titleSize: ArticleRowMetrics.defaultSize)
     /// The text runs to the cell's edge, or stops at the thumbnail when there is one.
@@ -1067,6 +1500,8 @@ final class ArticleCell: NSTableCellView {
         self.metrics = metrics
         unread = !article.read
         self.likely = likely
+        self.bodyFailed = false
+        self.bodyErrorText = nil
         title.stringValue = article.title.isEmpty ? article.link : article.title
         title.font = metrics.titleFont(unread: unread)
         meta.font = metrics.metaFont
@@ -1079,6 +1514,30 @@ final class ArticleCell: NSTableCellView {
         thumbnailWidth.constant = metrics.thumbnail.width
         thumbnailHeight.constant = metrics.thumbnail.height
         showImage(article.image)
+        updateColors()
+        needsLayout = true
+    }
+
+    func showSaved(_ item: SavedArticle, resurfaced: Bool, metrics: ArticleRowMetrics) {
+        self.metrics = metrics
+        unread = !item.isFinished
+        self.likely = false
+        self.bodyFailed = item.bodyStatus == .failed
+        self.bodyErrorText = item.bodyError
+        title.stringValue = item.title.isEmpty ? item.url : item.title
+        title.font = metrics.titleFont(unread: unread)
+        meta.font = metrics.metaFont
+        let savedDate = resurfaced
+            ? String(localized: "Saved \(item.savedAt.formatted(date: .abbreviated, time: .omitted))")
+            : Self.relative.localizedString(for: item.savedAt, relativeTo: Date())
+        metaText = [item.feedTitle, savedDate].compactMap { $0 }.joined(separator: "  ·  ")
+        excerpt.font = metrics.excerptFont
+        excerpt.stringValue = item.excerpt ?? ""
+        excerptHeight.constant = 2 * metrics.excerptLine
+        dotCenter.constant = (metrics.titleLine / 2).rounded()
+        thumbnailWidth.constant = metrics.thumbnail.width
+        thumbnailHeight.constant = metrics.thumbnail.height
+        showImage(nil)
         updateColors()
         needsLayout = true
     }
@@ -1129,6 +1588,19 @@ final class ArticleCell: NSTableCellView {
     private static let likelyDescription = String(localized: "Likely to interest you")
 
     private func showMeta(color: NSColor) {
+        if bodyFailed, let symbol = NSImage(systemSymbolName: "exclamationmark.circle", accessibilityDescription: String(localized: "Body not saved"))?
+            .withSymbolConfiguration(.init(pointSize: metrics.metaFont.pointSize, weight: .regular)
+                .applying(.init(paletteColors: [backgroundStyle == .emphasized ? NSColor.alternateSelectedControlTextColor : .secondaryLabelColor]))) {
+            let attachment = NSTextAttachment()
+            attachment.image = symbol
+            let text = NSMutableAttributedString(attachment: attachment)
+            text.append(NSAttributedString(string: " " + metaText))
+            text.addAttributes([.font: metrics.metaFont, .foregroundColor: meta.textColor ?? .secondaryLabelColor],
+                               range: NSRange(location: 0, length: text.length))
+            meta.attributedStringValue = text
+            meta.toolTip = bodyErrorText ?? String(localized: "Body not saved")
+            return
+        }
         guard likely, let symbol = NSImage(systemSymbolName: "sparkle", accessibilityDescription: Self.likelyDescription)?
             .withSymbolConfiguration(.init(pointSize: metrics.metaFont.pointSize, weight: .semibold)
                 .applying(.init(paletteColors: [color]))) else {
@@ -1155,5 +1627,54 @@ final class ArticleCell: NSTableCellView {
         title.textColor = selected ? onSelection : unread ? .labelColor : .secondaryLabelColor
         dot.isHidden = !unread
         dot.layer?.backgroundColor = (selected ? onSelection : .controlAccentColor).cgColor
+    }
+}
+
+final class ListHeaderCell: NSTableCellView {
+    private let label = NSTextField(labelWithString: "")
+
+    init() {
+        super.init(frame: .zero)
+        identifier = NSUserInterfaceItemIdentifier("savedHeader")
+        label.font = .systemFont(ofSize: 11, weight: .semibold)
+        label.textColor = .secondaryLabelColor
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(_ text: String) {
+        label.stringValue = text.uppercased()
+    }
+}
+
+final class ShowAllCell: NSTableCellView {
+    private let label = NSTextField(labelWithString: "")
+
+    init() {
+        super.init(frame: .zero)
+        identifier = NSUserInterfaceItemIdentifier("showAllSaved")
+        label.font = .systemFont(ofSize: 13, weight: .medium)
+        label.textColor = .controlAccentColor
+        label.alignment = .center
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(remaining: Int) {
+        label.stringValue = String(localized: "Show All (\(remaining) more)")
     }
 }

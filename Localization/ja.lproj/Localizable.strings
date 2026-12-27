@@ -145,3 +145,25 @@
 "The configured Obsidian vault folder couldn’t be found." = "設定されている Obsidian Vault フォルダが見つかりませんでした。";
 "The note was saved to %@, but Obsidian couldn’t be opened." = "ノートは %@ に保存しましたが、Obsidian を開けませんでした。";
 "The article was copied to the clipboard, but Obsidian couldn’t be opened." = "記事をクリップボードにコピーしましたが、Obsidian を開けませんでした。";
+
+/* Save for Later */
+"Save for Later" = "あとで";
+"Remove from Save for Later" = "あとでから外す";
+"Saved" = "あとで";
+"Finished" = "読み終えた";
+"Mark as Finished" = "読み終えたにする";
+"Move Back to Saved" = "あとでに戻す";
+"From Your Archive" = "久しぶりの記事";
+"Show All (%lld more)" = "すべて表示（残り %lld 件）";
+"Saved %@" = "%@ に保存";
+"Body not saved" = "本文を保存できませんでした";
+"Retry Saving Article Body" = "本文の保存を再試行";
+"Invalid URL." = "無効な URL です。";
+"Timed out while saving the article body." = "本文の保存がタイムアウトしました。";
+"Couldn’t extract the article body." = "本文を抽出できませんでした。";
+"Add URLs to Save for Later…" = "URL をあとでに追加…";
+"Add URLs to Save for Later" = "URL をあとでに追加";
+"Paste one or more lines containing http or https URLs. Duplicate URLs are skipped." = "http または https の URL を含む行を貼り付けてください。重複する URL はスキップされます。";
+"URLs Imported" = "URL を追加しました";
+"Added: %lld\nDuplicates skipped: %lld\nInvalid lines: %lld" = "追加: %1$lld 件\n重複: %2$lld 件\n無効: %3$lld 件";
+"OK" = "OK";
