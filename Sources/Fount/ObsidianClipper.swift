@@ -639,7 +639,7 @@ final class ObsidianClipper {
                 onStateChange?()
             }
             do {
-                let extracted = try await extractPage(from: webView)
+                let extracted = try await Self.extractPage(from: webView)
                 let fallbackTitle = fallbackArticle?.link == pageURL.absoluteString ? fallbackArticle?.title : nil
                 let fallbackDate = fallbackArticle?.link == pageURL.absoluteString ? fallbackArticle?.date : nil
 
@@ -790,7 +790,7 @@ final class ObsidianClipper {
         }
         """
 
-    private func extractPage(from webView: WKWebView) async throws -> ExtractedPage {
+    static func extractPage(from webView: WKWebView) async throws -> ExtractedPage {
         let defuddleJS = try Self.loadDefuddleScript()
         // Load Defuddle into the isolated content world once per document load.
         let loaded = try await webView.evaluateJavaScript("typeof globalThis.Defuddle === 'function'", in: nil, contentWorld: .defaultClient) as? Bool
