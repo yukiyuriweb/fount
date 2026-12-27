@@ -36,29 +36,41 @@ final class Store {
     private(set) var feeds: [Feed] = []
     /// Newest first.
     private(set) var articles: [Article] = []
+    /// Articles saved to "Save for Later", independent from feed articles. Newest saved first.
+    private(set) var savedArticles: [SavedArticle] = []
+    private(set) var resurfaceState: ResurfaceState?
     private(set) var unreadCounts: [String: Int] = [:]
     private(set) var totalUnread = 0
+    var savedUnreadCount: Int { savedArticles.filter { $0.status == .unread }.count }
     /// Last refresh error per feed URL.
     private(set) var errors: [String: String] = [:]
     private(set) var isRefreshing = false
     var onChange: (() -> Void)?
 
+    let directory: URL
+    let savedBodyDirectory: URL
     private let file: URL
     private var pendingSave: DispatchWorkItem?
 
     private struct State: Codable {
         var feeds: [Feed]
         var articles: [Article]
+        var savedArticles: [SavedArticle]?
+        var resurfaceState: ResurfaceState?
     }
 
-    init() {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    init(directory: URL? = nil) {
+        let dir = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Fount")
+        self.directory = dir
+        self.savedBodyDirectory = dir.appendingPathComponent("saved", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         file = dir.appendingPathComponent("state.json")
         if let data = try? Data(contentsOf: file), let state = try? JSONDecoder().decode(State.self, from: data) {
             feeds = state.feeds
             articles = state.articles
+            savedArticles = (state.savedArticles ?? []).sorted { $0.savedAt > $1.savedAt }
+            resurfaceState = state.resurfaceState
         }
         recount()
     }
@@ -158,7 +170,7 @@ final class Store {
         }
     }
 
-    private func merge(_ parsed: ParsedFeed, into url: String) {
+    func merge(_ parsed: ParsedFeed, into url: String) {
         let now = Date()
         var index: [String: Int] = [:]
         for (i, a) in articles.enumerated() where a.feed == url { index[a.id] = i }
@@ -209,6 +221,204 @@ final class Store {
         return Data(xml.utf8)
     }
 
+    // MARK: Save for Later
+
+    func savedArticle(id: String) -> SavedArticle? {
+        savedArticles.first { $0.id == id }
+    }
+
+    func savedArticle(forURL rawURL: String) -> SavedArticle? {
+        guard let normalized = URLNormalizer.normalize(rawURL) else { return nil }
+        return savedArticles.first { $0.normalizedURL == normalized }
+    }
+
+    /// Saves a feed article into Save for Later. Returns the newly created entry, or nil if it was
+    /// already saved or its URL is not http/https.
+    @discardableResult
+    func saveArticle(_ article: Article, feedTitle: String?, now: Date = Date()) -> SavedArticle? {
+        guard let normalized = URLNormalizer.normalize(article.link),
+              !savedArticles.contains(where: { $0.normalizedURL == normalized })
+        else { return nil }
+        let entry = SavedArticle(
+            id: UUID().uuidString,
+            url: article.link,
+            normalizedURL: normalized,
+            title: article.title,
+            feedTitle: feedTitle,
+            excerpt: article.excerpt,
+            savedAt: now,
+            status: .unread,
+            scrollPosition: nil,
+            bodyStatus: .pending,
+            bodyError: nil,
+            resurfaceHistory: []
+        )
+        savedArticles.insert(entry, at: 0)
+        savedArticles.sort { $0.savedAt > $1.savedAt }
+        changed()
+        return entry
+    }
+
+    /// Imports raw URL strings into Save for Later, deduplicating by normalized URL.
+    func addSavedURLs(_ rawURLs: [String], now: Date = Date()) -> (added: [SavedArticle], duplicateCount: Int, invalidCount: Int) {
+        var existing = Set(savedArticles.map(\.normalizedURL))
+        var added: [SavedArticle] = []
+        var duplicates = 0
+        var invalid = 0
+
+        for raw in rawURLs {
+            guard let normalized = URLNormalizer.normalize(raw) else {
+                invalid += 1
+                continue
+            }
+            if existing.contains(normalized) {
+                duplicates += 1
+                continue
+            }
+            existing.insert(normalized)
+            let entry = SavedArticle(
+                id: UUID().uuidString,
+                url: raw.trimmingCharacters(in: .whitespacesAndNewlines),
+                normalizedURL: normalized,
+                title: "",
+                feedTitle: nil,
+                excerpt: nil,
+                savedAt: now,
+                status: .unread,
+                scrollPosition: nil,
+                bodyStatus: .pending,
+                bodyError: nil,
+                resurfaceHistory: []
+            )
+            added.append(entry)
+        }
+
+        if !added.isEmpty {
+            savedArticles.insert(contentsOf: added, at: 0)
+            savedArticles.sort { $0.savedAt > $1.savedAt }
+            changed()
+        }
+        return (added, duplicates, invalid)
+    }
+
+    @discardableResult
+    func removeSaved(id: String) -> SavedArticle? {
+        guard let i = savedArticles.firstIndex(where: { $0.id == id }) else { return nil }
+        let removed = savedArticles.remove(at: i)
+        if let state = resurfaceState, state.ids.contains(id) {
+            resurfaceState?.ids.removeAll { $0 == id }
+        }
+        changed()
+        return removed
+    }
+
+    func restoreSaved(_ item: SavedArticle) {
+        guard !savedArticles.contains(where: { $0.id == item.id || $0.normalizedURL == item.normalizedURL }) else { return }
+        savedArticles.append(item)
+        savedArticles.sort { $0.savedAt > $1.savedAt }
+        changed()
+    }
+
+    func setSavedStatus(id: String, _ status: SavedArticle.Status) {
+        guard let i = savedArticles.firstIndex(where: { $0.id == id }), savedArticles[i].status != status else { return }
+        savedArticles[i].status = status
+        changed()
+    }
+
+    func setSavedScrollPosition(id: String, _ position: Double) {
+        guard let i = savedArticles.firstIndex(where: { $0.id == id }) else { return }
+        let clamped = min(1, max(0, position))
+        guard savedArticles[i].scrollPosition != clamped else { return }
+        savedArticles[i].scrollPosition = clamped
+        changed()
+    }
+
+    func markSavedBodySaved(id: String, title: String?, excerpt: String?) {
+        guard let i = savedArticles.firstIndex(where: { $0.id == id }) else { return }
+        savedArticles[i].bodyStatus = .saved
+        savedArticles[i].bodyError = nil
+        if savedArticles[i].title.isEmpty, let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            savedArticles[i].title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if (savedArticles[i].excerpt ?? "").isEmpty, let excerpt, !excerpt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            savedArticles[i].excerpt = String(excerpt.trimmingCharacters(in: .whitespacesAndNewlines).prefix(300))
+        }
+        changed()
+    }
+
+    func markSavedBodyFailed(id: String, error: String) {
+        guard let i = savedArticles.firstIndex(where: { $0.id == id }) else { return }
+        savedArticles[i].bodyStatus = .failed
+        savedArticles[i].bodyError = error
+        changed()
+    }
+
+    func markSavedBodyPending(id: String) {
+        guard let i = savedArticles.firstIndex(where: { $0.id == id }) else { return }
+        savedArticles[i].bodyStatus = .pending
+        savedArticles[i].bodyError = nil
+        changed()
+    }
+
+    @discardableResult
+    func refreshResurface(now: Date = Date(), calendar: Calendar = .current) -> [SavedArticle] {
+        var rng = SystemRandomNumberGenerator()
+        return refreshResurface(now: now, calendar: calendar, using: &rng)
+    }
+
+    @discardableResult
+    func refreshResurface<R: RandomNumberGenerator>(
+        now: Date = Date(),
+        calendar: Calendar = .current,
+        using rng: inout R
+    ) -> [SavedArticle] {
+        let previous = resurfaceState
+        let updated = ResurfacePicker.select(
+            from: savedArticles,
+            current: previous,
+            now: now,
+            calendar: calendar,
+            using: &rng
+        )
+        let isNewWeek = previous?.weekStart != updated.weekStart
+        let changedState = previous != updated
+        resurfaceState = updated
+
+        if isNewWeek {
+            for id in updated.ids {
+                if let i = savedArticles.firstIndex(where: { $0.id == id }) {
+                    savedArticles[i].resurfaceHistory.append(
+                        SavedArticle.ResurfaceEvent(shownAt: now, opened: false)
+                    )
+                }
+            }
+        }
+        if changedState || isNewWeek {
+            changed()
+        }
+        return resurfacedArticles()
+    }
+
+    func resurfacedArticles() -> [SavedArticle] {
+        guard let ids = resurfaceState?.ids, !ids.isEmpty else { return [] }
+        return ids.compactMap { id in
+            guard let item = savedArticles.first(where: { $0.id == id }), item.status == .unread else { return nil }
+            return item
+        }
+    }
+
+    func markResurfaceOpened(id: String, at date: Date = Date()) {
+        guard let i = savedArticles.firstIndex(where: { $0.id == id }) else { return }
+        if let lastIndex = savedArticles[i].resurfaceHistory.indices.last {
+            savedArticles[i].resurfaceHistory[lastIndex].opened = true
+        } else {
+            savedArticles[i].resurfaceHistory.append(
+                SavedArticle.ResurfaceEvent(shownAt: date, opened: true)
+            )
+        }
+        changed()
+    }
+
     // MARK: Saving
 
     private func changed() {
@@ -229,7 +439,13 @@ final class Store {
     func save() {
         pendingSave?.cancel()
         pendingSave = nil
-        if let data = try? JSONEncoder().encode(State(feeds: feeds, articles: articles)) {
+        let state = State(
+            feeds: feeds,
+            articles: articles,
+            savedArticles: savedArticles.isEmpty ? nil : savedArticles,
+            resurfaceState: resurfaceState
+        )
+        if let data = try? JSONEncoder().encode(state) {
             try? data.write(to: file, options: .atomic)
         }
     }
