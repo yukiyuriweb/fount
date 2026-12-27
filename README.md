@@ -31,7 +31,8 @@ This produces `build/Fount.app`. `./build.sh --install` also copies it to `~/App
 ## Usage
 
 - ⌘N adds a feed. ⌘R refreshes all feeds.
-- In the article list: `j` / `k` next / previous article, `Space` / `Shift-Space` scroll the page, `o` or `Return` open in the browser, `m` toggle read.
+- In the article list: `j` / `k` next / previous article, `Space` / `Shift-Space` scroll the page, `o` or `Return` open in the browser, `m` toggle read, `l` toggle Save for Later.
+- Save for Later keeps articles independently from feeds without automatic expiry. Extracted bodies are stored locally under `~/Library/Application Support/Fount/saved/` without rendering them, and pages remain displayed as their original web pages with scroll position restored. Use File › Add URLs to Save for Later… to import multiple URLs at once. Each week, up to three unread items saved at least 30 days ago are surfaced at random under From Your Archive.
 - ⌘K marks all articles in the current feed as read. ⇧⌘U shows unread articles only; articles you read stay listed until the next ⌘R, so you can go back to them.
 - Scrolling the article list marks the articles that scroll past its top as read, and clears the page so the article just read doesn't distract from picking the next.
 - ⇧⌘R, or the page button in the toolbar, turns Article Only on or off for all pages, without reloading the one being read.
